@@ -340,3 +340,80 @@ test('priority usage and attribution sanitizers reject junk and cap stored histo
   assert.equal(attribution['BV1Y7LbztEQE'], undefined);
   assert.equal(attribution['BV' + (801).toString(36).toUpperCase().padStart(10, '0')], '486906719');
 });
+
+test('weighted ranking uses 4:3:3 globally and 9:1 for priority-account candidates', () => {
+  assert.deepEqual(core.GLOBAL_RANK_WEIGHTS, {
+    similarity: 0.4,
+    plays: 0.3,
+    favorites: 0.3,
+  });
+  assert.deepEqual(core.PRIORITY_ACCOUNT_RANK_WEIGHTS, {
+    similarity: 0.9,
+    plays: 0.1,
+    favorites: 0,
+  });
+  assert.equal(core.SHORT_VIDEO_THRESHOLD_SECONDS, 50);
+  assert.equal(core.SHORT_VIDEO_SCORE_FACTOR, 0.05);
+
+  const tracks = [
+    { id: 'A', title: '晴天', viewCount: 100, favoriteCount: 1, durationSeconds: 200 },
+    { id: 'B', title: '晴天', viewCount: 100000, favoriteCount: 1000, durationSeconds: 200 },
+    { id: 'C', title: '明天晴空万里', viewCount: 1000000, favoriteCount: 10000, durationSeconds: 200 },
+    { id: 'D', title: '晴天', viewCount: 10000000, favoriteCount: 100000, durationSeconds: 49 },
+    { id: 'E', title: '晴天', viewCount: 10000000, favoriteCount: 100000, durationSeconds: 50 },
+  ];
+  const global = core.rankTracksByWeightedScore(tracks, '晴天').map((track) => track.id);
+  assert.deepEqual(global, ['E', 'B', 'A', 'C', 'D']);
+
+  // Priority results ignore favourites and give similarity nine times the play weight.
+  const popularityVsSimilarity = [
+    { id: 'exact', title: '晴天', viewCount: 1, favoriteCount: 0, durationSeconds: 200 },
+    { id: 'fuzzy', title: '明天晴空万里', viewCount: 1000000, favoriteCount: 100000, durationSeconds: 200 },
+  ];
+  assert.equal(
+    core.rankTracksByWeightedScore(
+      popularityVsSimilarity,
+      '晴天',
+      core.PRIORITY_ACCOUNT_RANK_WEIGHTS
+    )[0].id,
+    'exact'
+  );
+  assert.equal(core.rankTracksByWeightedScore(popularityVsSimilarity, '晴天')[0].id, 'fuzzy');
+
+  const favouritesIgnored = [
+    { id: 'fav', title: '晴天', viewCount: 1000, favoriteCount: 999999, durationSeconds: 200 },
+    { id: 'plays', title: '晴天', viewCount: 200000, favoriteCount: 0, durationSeconds: 200 },
+  ];
+  assert.equal(
+    core.rankTracksByWeightedScore(
+      favouritesIgnored,
+      '晴天',
+      core.PRIORITY_ACCOUNT_RANK_WEIGHTS
+    )[0].id,
+    'plays'
+  );
+
+  // Explicit sorts stay pure: a short video can still lead "最多播放".
+  const explicitSort = [
+    {
+      id: 'long-quiet',
+      title: '晴天',
+      viewCount: 1,
+      favoriteCount: 9,
+      publishedAt: 100,
+      durationSeconds: 200,
+    },
+    {
+      id: 'short-popular',
+      title: '晴天',
+      viewCount: 999999,
+      favoriteCount: 999,
+      publishedAt: 400,
+      durationSeconds: 30,
+    },
+  ];
+  assert.equal(
+    core.rankPriorityCandidates(explicitSort, '晴天', 'click')[0].id,
+    'short-popular'
+  );
+});

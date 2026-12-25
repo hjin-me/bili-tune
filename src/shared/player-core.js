@@ -15,6 +15,14 @@
   const PRIORITY_DISPLAY_LIMIT = 5;
   const PRIORITY_USAGE_THRESHOLD = 5;
   const PRIORITY_ATTRIBUTION_LIMIT = 800;
+  const GLOBAL_RANK_WEIGHTS = Object.freeze({ similarity: 0.4, plays: 0.3, favorites: 0.3 });
+  const PRIORITY_ACCOUNT_RANK_WEIGHTS = Object.freeze({
+    similarity: 0.9,
+    plays: 0.1,
+    favorites: 0,
+  });
+  const SHORT_VIDEO_THRESHOLD_SECONDS = 50;
+  const SHORT_VIDEO_SCORE_FACTOR = 0.05;
   const ACCOUNT_MID_RE = /^[1-9]\d{0,19}$/;
 
   /** Public account metadata snapshot; these are seeded as disabled priority accounts. */
@@ -390,6 +398,53 @@
       .map((entry) => entry.track);
   }
 
+  function logEngagement(value) {
+    return Math.log10(1 + Math.max(0, Number(value) || 0));
+  }
+
+  /**
+   * Composite "综合排序": normalized similarity, log-scaled plays and log-scaled
+   * favourites. Every dimension is normalized to 0–1 within the supplied candidate
+   * pool; equal scores fall back to similarity, then the original order. Very short
+   * videos are kept but their final score is heavily discounted.
+   */
+  function rankTracksByWeightedScore(tracks, query, weights = GLOBAL_RANK_WEIGHTS) {
+    if (!Array.isArray(tracks)) return [];
+    const activeWeights =
+      weights && typeof weights === 'object' ? weights : GLOBAL_RANK_WEIGHTS;
+    const list = tracks.map((track, index) => ({
+      track,
+      index,
+      similarity: relevanceScore(query, track),
+      plays: logEngagement(track && track.viewCount),
+      favorites: logEngagement(track && track.favoriteCount),
+    }));
+    const maxSimilarity = Math.max(0, ...list.map((entry) => entry.similarity));
+    const maxPlays = Math.max(0, ...list.map((entry) => entry.plays));
+    const maxFavorites = Math.max(0, ...list.map((entry) => entry.favorites));
+    for (const entry of list) {
+      const similarity = maxSimilarity > 0 ? entry.similarity / maxSimilarity : 0;
+      const plays = maxPlays > 0 ? entry.plays / maxPlays : 0;
+      const favorites = maxFavorites > 0 ? entry.favorites / maxFavorites : 0;
+      entry.score =
+        (Number(activeWeights.similarity) || 0) * similarity +
+        (Number(activeWeights.plays) || 0) * plays +
+        (Number(activeWeights.favorites) || 0) * favorites;
+      const duration = Number(entry.track && entry.track.durationSeconds) || 0;
+      if (duration > 0 && duration < SHORT_VIDEO_THRESHOLD_SECONDS) {
+        entry.score *= SHORT_VIDEO_SCORE_FACTOR;
+      }
+    }
+    return list
+      .sort(
+        (left, right) =>
+          right.score - left.score ||
+          right.similarity - left.similarity ||
+          left.index - right.index
+      )
+      .map((entry) => entry.track);
+  }
+
   /** Merge candidates from several accounts under the selected sort, then let the caller cap them. */
   function rankPriorityCandidates(tracks, query, order) {
     const list = Array.isArray(tracks) ? tracks.slice() : [];
@@ -482,6 +537,10 @@
     PRIORITY_DISPLAY_LIMIT,
     PRIORITY_USAGE_THRESHOLD,
     PRIORITY_ATTRIBUTION_LIMIT,
+    GLOBAL_RANK_WEIGHTS,
+    PRIORITY_ACCOUNT_RANK_WEIGHTS,
+    SHORT_VIDEO_THRESHOLD_SECONDS,
+    SHORT_VIDEO_SCORE_FACTOR,
     BUILT_IN_PRIORITY_ACCOUNTS,
     clamp,
     cleanString,
@@ -503,6 +562,7 @@
     isPriorityAccountUnderused,
     relevanceScore,
     sortTracksByRelevance,
+    rankTracksByWeightedScore,
     rankPriorityCandidates,
     extractBvid,
     cycleRepeat,

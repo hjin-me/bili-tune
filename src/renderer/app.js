@@ -2362,7 +2362,7 @@
           h('p', { class: 'kicker', text: '搜索设置' }),
           h('h2', { text: '让熟悉的声音，先出现。' }),
           h('p', {
-            text: '搜索歌曲时，先在你指定的 B 站账号里查找；优先结果按相似度排序并最多展示 5 条，再用全站结果补齐。',
+            text: '搜索歌曲时，先在你指定的 B 站账号里查找；优先结果按综合权重排序并最多展示 5 条，再用全站结果补齐。',
           })
         ),
         h(
@@ -2505,7 +2505,7 @@
         value: 'prefer',
         iconName: 'star',
         title: '优先展示',
-        description: '指定账号的匹配视频按相似度取前 5 条置顶，全站结果继续补齐。',
+        description: '指定账号的匹配视频以相似度为主取前 5 条置顶，全站结果继续补齐。',
       },
       {
         value: 'only',
@@ -2563,6 +2563,10 @@
       ),
       h('p', {
         class: 'priority-mode-note',
+        text: '综合排序：全站按相似度 40% / 播放 30% / 收藏 30%；优先账号按相似度 90% / 播放 10%。低于 50 秒的视频会大幅降权。',
+      }),
+      h('p', {
+        class: 'priority-mode-note',
         text: '没有启用中的优先账号时，搜索仍按全站进行。',
       })
     );
@@ -2581,7 +2585,7 @@
             h('h3', { text: '优先账号列表' }),
             h('p', {
               text: accounts.length
-                ? `已启用 ${enabledCount} 个 · 优先结果按相似度取前 5 条`
+                ? `已启用 ${enabledCount} 个 · 优先结果按综合权重取前 5 条`
                 : '还没有配置优先账号',
           })
         ),
@@ -3271,9 +3275,18 @@
       if (priorityRes) {
         if (priorityRes.ok) {
           priorityCandidates = core.uniqueTracks(priorityRes.data && priorityRes.data.items);
-          priorityItems = core
-            .rankPriorityCandidates(priorityCandidates, query, order)
-            .slice(0, core.PRIORITY_DISPLAY_LIMIT);
+          priorityItems =
+            order === 'totalrank'
+              ? core
+                  .rankTracksByWeightedScore(
+                    priorityCandidates,
+                    query,
+                    core.PRIORITY_ACCOUNT_RANK_WEIGHTS
+                  )
+                  .slice(0, core.PRIORITY_DISPLAY_LIMIT)
+              : core
+                  .rankPriorityCandidates(priorityCandidates, query, order)
+                  .slice(0, core.PRIORITY_DISPLAY_LIMIT);
           const rawOrigins = priorityRes.data && priorityRes.data.origins;
           if (rawOrigins && typeof rawOrigins === 'object') {
             for (const track of priorityCandidates) {
@@ -3315,7 +3328,7 @@
           const result = globalRes.data || {};
           globalItems = core.uniqueTracks(result.items);
           if (order === 'totalrank') {
-            globalItems = core.sortTracksByRelevance(globalItems, query);
+            globalItems = core.rankTracksByWeightedScore(globalItems, query);
           }
           state.search.page = Math.max(1, Number(result.page) || 1);
           state.search.total = Math.max(
@@ -3379,7 +3392,7 @@
         );
         state.search.items = [
           ...state.search.priorityItems,
-          ...core.sortTracksByRelevance([...previousGlobal, ...appended], query),
+          ...core.rankTracksByWeightedScore([...previousGlobal, ...appended], query),
         ];
       } else {
         state.search.items.push(...appended);
