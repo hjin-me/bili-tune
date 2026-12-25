@@ -11,6 +11,8 @@ const {
   PRIORITY_DEFAULTS_VERSION,
   builtInPriorityAccounts,
   applyPriorityAccountDefaults,
+  normalizePriorityStats,
+  normalizePriorityAttribution,
 } = require('../shared/player-core');
 
 const DEFAULT_LIBRARY = Object.freeze({
@@ -25,6 +27,8 @@ const DEFAULT_LIBRARY = Object.freeze({
   priorityAccounts: builtInPriorityAccounts(),
   prioritySearchMode: 'prefer',
   priorityDefaultsVersion: PRIORITY_DEFAULTS_VERSION,
+  priorityStats: {},
+  priorityAttribution: {},
 });
 
 function emptyLibrary() {
@@ -50,6 +54,8 @@ function sanitizeLibrary(input) {
     ? source.prioritySearchMode
     : 'prefer';
   const priorityDefaultsVersion = PRIORITY_DEFAULTS_VERSION;
+  const priorityStats = normalizePriorityStats(source.priorityStats);
+  const priorityAttribution = normalizePriorityAttribution(source.priorityAttribution);
   const rawVolume = Number(source.volume);
   const volume = Number.isFinite(rawVolume) ? clamp(rawVolume, 0, 1) : DEFAULT_LIBRARY.volume;
   const searchHistory = [];
@@ -72,6 +78,8 @@ function sanitizeLibrary(input) {
     priorityAccounts,
     prioritySearchMode,
     priorityDefaultsVersion,
+    priorityStats,
+    priorityAttribution,
   };
 }
 

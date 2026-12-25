@@ -579,7 +579,9 @@ class BiliApi {
       page,
       pageSize,
     };
-    if (!accounts.length) return { ...base, items: [], searched: 0, errors: [] };
+    if (!accounts.length) {
+      return { ...base, items: [], searched: 0, errors: [], origins: {}, matches: {} };
+    }
 
     let hasLogin = true;
     try {
@@ -593,6 +595,8 @@ class BiliApi {
         ...base,
         items: [],
         searched: 0,
+        origins: {},
+        matches: {},
         errors: accounts.map((account) => ({
           mid: account.mid,
           name: account.name || `UID ${account.mid}`,
@@ -604,6 +608,8 @@ class BiliApi {
 
     const items = [];
     const seenBvids = new Set();
+    const origins = {};
+    const matches = {};
     const errors = [];
     let searched = 0;
     for (let index = 0; index < accounts.length; index += 1) {
@@ -663,14 +669,16 @@ class BiliApi {
         }
       }
       searched += 1;
+      matches[account.mid] = result.items.length;
       for (const track of result.items) {
         if (seenBvids.has(track.bvid)) continue;
         seenBvids.add(track.bvid);
+        origins[track.bvid] = account.mid;
         items.push(track);
       }
       if (index < accounts.length - 1) await sleep(320);
     }
-    return { ...base, items, searched, errors };
+    return { ...base, items, searched, errors, origins, matches };
   }
 }
 

@@ -121,6 +121,8 @@
       priorityAccounts: core.builtInPriorityAccounts(),
       prioritySearchMode: 'prefer',
       priorityDefaultsVersion: core.PRIORITY_DEFAULTS_VERSION,
+      priorityStats: {},
+      priorityAttribution: {},
     },
     account: { loggedIn: false, checked: false },
     player: {
@@ -183,6 +185,7 @@
     priorityAddBusy: false,
     priorityAddError: '',
     priorityInputDraft: '',
+    pendingPriorityPlayBvid: null,
   };
   const scrollPositions = {};
   const subscriptions = [];
@@ -348,6 +351,8 @@
         ? source.prioritySearchMode
         : 'prefer',
       priorityDefaultsVersion: core.PRIORITY_DEFAULTS_VERSION,
+      priorityStats: core.normalizePriorityStats(source.priorityStats),
+      priorityAttribution: core.normalizePriorityAttribution(source.priorityAttribution),
     };
   }
 
@@ -812,6 +817,7 @@
       state.library.queue[existingIndex] = { ...state.library.queue[existingIndex], ...clean };
     }
     state.library.currentBvid = clean.bvid;
+    armPriorityPlay(clean.bvid);
     addRecent(clean);
     state.player = {
       ...state.player,
@@ -2003,6 +2009,83 @@
       .slice(0, core.PRIORITY_ACCOUNT_LIMIT);
   }
 
+  function priorityUsageFor(mid) {
+    return core.priorityUsage(state.library.priorityStats, mid);
+  }
+
+  function trimPriorityAttribution() {
+    const map = state.library.priorityAttribution;
+    const keys = Object.keys(map);
+    const overflow = keys.length - core.PRIORITY_ATTRIBUTION_LIMIT;
+    for (let index = 0; index < overflow; index += 1) delete map[keys[index]];
+  }
+
+  /**
+   * Credit a search to each account that returned matches (even if only the best
+   * five reach the visible priority section), and remember where candidates came
+   * from so playback usage can be attributed later.
+   */
+  function recordPrioritySearchUsage(candidates, origins, matches) {
+    const configured = new Set(state.library.priorityAccounts.map((account) => account.mid));
+    const credited = new Set();
+    let changed = false;
+    if (Array.isArray(candidates) && origins && typeof origins === 'object') {
+      for (const track of candidates) {
+        if (!track || !track.bvid) continue;
+        if (!Object.prototype.hasOwnProperty.call(origins, track.bvid)) continue;
+        const mid = String(origins[track.bvid] || '');
+        if (!configured.has(mid)) continue;
+        if (state.library.priorityAttribution[track.bvid] !== mid) {
+          state.library.priorityAttribution[track.bvid] = mid;
+          changed = true;
+        }
+        credited.add(mid);
+      }
+    }
+    if (matches && typeof matches === 'object') {
+      for (const [mid, count] of Object.entries(matches)) {
+        if (configured.has(mid) && Number(count) > 0) credited.add(mid);
+      }
+    }
+    if (credited.size) {
+      for (const mid of credited) {
+        const usage = priorityUsageFor(mid);
+        state.library.priorityStats[mid] = {
+          searches: usage.searches + 1,
+          plays: usage.plays,
+        };
+      }
+      changed = true;
+    }
+    if (changed) {
+      trimPriorityAttribution();
+      persistLibraryNow();
+    }
+  }
+
+  function armPriorityPlay(bvid) {
+    ui.pendingPriorityPlayBvid = typeof bvid === 'string' && bvid ? bvid : null;
+  }
+
+  function recordPriorityPlayIfReady(bvid) {
+    if (!bvid || ui.pendingPriorityPlayBvid !== bvid) return;
+    ui.pendingPriorityPlayBvid = null;
+    const attribution = state.library.priorityAttribution;
+    const origin = attribution && typeof attribution === 'object' ? attribution[bvid] : '';
+    if (!origin) return;
+    if (!state.library.priorityAccounts.some((account) => account.mid === origin)) return;
+    const usage = priorityUsageFor(origin);
+    state.library.priorityStats[origin] = {
+      searches: usage.searches,
+      plays: usage.plays + 1,
+    };
+    persistLibraryNow();
+    const typing = document.activeElement && document.activeElement.id === 'priorityInput';
+    if (state.view === 'accounts' && !typing) {
+      renderViewContent(els.musicView.scrollTop);
+    }
+  }
+
   function markPrioritySettingsChanged() {
     ui.priorityVersion += 1;
     persistLibraryNow();
@@ -2160,6 +2243,9 @@
     if (core.isBuiltInPriorityAccount(account.mid)) meta.push('内置');
     if (account.fans) meta.push(`${core.formatCount(account.fans)} 粉丝`);
     if (account.archiveCount) meta.push(`${core.formatCount(account.archiveCount)} 投稿`);
+    const usage = priorityUsageFor(account.mid);
+    const showUsage = usage.searches > 0 || usage.plays > 0;
+    const underused = core.isPriorityAccountUnderused(account, state.library.priorityStats);
     return h(
       'div',
       {
@@ -2172,7 +2258,38 @@
         'div',
         { class: 'priority-account-copy' },
         h('strong', { text: account.name }),
-        h('span', { text: meta.join(' · ') })
+        h('span', { text: meta.join(' · ') }),
+        showUsage
+          ? h(
+              'div',
+              { class: 'priority-usage-line' },
+              h('span', {
+                class: 'priority-usage-count',
+                text: `检索命中 ${usage.searches} 次 · 播放 ${usage.plays} 次`,
+              }),
+              underused
+                ? h(
+                    'span',
+                    { class: 'priority-unused-hint' },
+                    icon('alert-circle', 12),
+                    `检索命中 ${usage.searches} 次仍未播放，建议关闭`
+                  )
+                : null,
+              underused
+                ? h(
+                    'button',
+                    {
+                      class: 'priority-unused-close',
+                      type: 'button',
+                      title: `关闭频繁未使用的优先账号 ${account.name}`,
+                      'aria-label': `关闭频繁未使用的优先账号 ${account.name}`,
+                      onClick: () => togglePriorityAccount(account.mid),
+                    },
+                    '关闭'
+                  )
+                : null
+            )
+          : null
       ),
       h(
         'div',
@@ -2245,7 +2362,7 @@
           h('p', { class: 'kicker', text: '搜索设置' }),
           h('h2', { text: '让熟悉的声音，先出现。' }),
           h('p', {
-            text: '搜索歌曲时，先在你指定的 B 站账号里查找，再用全站结果补齐。越靠前的账号越优先。',
+            text: '搜索歌曲时，先在你指定的 B 站账号里查找；优先结果按相似度排序并最多展示 5 条，再用全站结果补齐。',
           })
         ),
         h(
@@ -2388,7 +2505,7 @@
         value: 'prefer',
         iconName: 'star',
         title: '优先展示',
-        description: '指定账号的匹配视频排在最前，全站结果继续补齐。',
+        description: '指定账号的匹配视频按相似度取前 5 条置顶，全站结果继续补齐。',
       },
       {
         value: 'only',
@@ -2461,11 +2578,11 @@
         h(
           'div',
           {},
-          h('h3', { text: '优先账号列表' }),
-          h('p', {
-            text: accounts.length
-              ? `已启用 ${enabledCount} 个 · 排在前面的账号结果更靠前`
-              : '还没有配置优先账号',
+            h('h3', { text: '优先账号列表' }),
+            h('p', {
+              text: accounts.length
+                ? `已启用 ${enabledCount} 个 · 优先结果按相似度取前 5 条`
+                : '还没有配置优先账号',
           })
         ),
         accounts.length
@@ -2506,7 +2623,7 @@
         { class: 'priority-footnote' },
         icon('lock', 13),
         h('span', {
-          text: '账号内搜索需要登录 B 站；每次搜索最多查询前 5 个已启用账号、每位最多展示前 20 条匹配，并缓存 5 分钟。',
+          text: '账号内搜索需要登录 B 站；每次搜索最多查询前 5 个已启用账号，优先结果最多展示 5 条，并缓存 5 分钟。使用统计仅保存在本机。',
         })
       )
     );
@@ -2531,14 +2648,14 @@
     }
     const priorityCount = search.priorityItems.length;
     if (search.priorityOnly) {
-      return `来自优先账号的 ${priorityCount} 条匹配视频 · 每位账号最多展示前 20 条`;
+      return `来自优先账号的 ${priorityCount} 条匹配视频 · 最多展示 ${core.PRIORITY_DISPLAY_LIMIT} 条`;
     }
     if (search.priorityRequested > 0) {
       const globalPart =
         search.globalError && search.page === 0
           ? '全站结果待重试'
           : `全站约 ${core.formatCount(search.total)} 条`;
-      return `优先账号命中 ${priorityCount} 条 · ${globalPart} · 已加载 ${search.items.length} 条`;
+      return `优先账号展示 ${priorityCount} 条 · ${globalPart} · 已加载 ${search.items.length} 条`;
     }
     return `找到约 ${core.formatCount(search.total || search.items.length)} 条相关视频 · 已加载 ${search.items.length} 条`;
   }
@@ -2960,7 +3077,7 @@
           { class: 'load-more-wrap' },
           h('span', {
             class: 'filter-note',
-            text: '优先账号内搜索 · 每位账号展示前 20 条匹配',
+            text: `优先账号内搜索 · 最多展示 ${core.PRIORITY_DISPLAY_LIMIT} 条匹配`,
           })
         )
       );
@@ -3146,11 +3263,31 @@
       if (sequence !== searchSequence) return;
 
       let priorityItems = [];
+      let priorityCandidates = [];
       let priorityErrors = [];
       let prioritySearched = 0;
+      let priorityOrigins = {};
+      let priorityMatches = {};
       if (priorityRes) {
         if (priorityRes.ok) {
-          priorityItems = core.uniqueTracks(priorityRes.data && priorityRes.data.items);
+          priorityCandidates = core.uniqueTracks(priorityRes.data && priorityRes.data.items);
+          priorityItems = core
+            .rankPriorityCandidates(priorityCandidates, query, order)
+            .slice(0, core.PRIORITY_DISPLAY_LIMIT);
+          const rawOrigins = priorityRes.data && priorityRes.data.origins;
+          if (rawOrigins && typeof rawOrigins === 'object') {
+            for (const track of priorityCandidates) {
+              if (Object.prototype.hasOwnProperty.call(rawOrigins, track.bvid)) {
+                priorityOrigins[track.bvid] = String(rawOrigins[track.bvid]);
+              }
+            }
+          }
+          priorityMatches =
+            priorityRes.data &&
+            priorityRes.data.matches &&
+            typeof priorityRes.data.matches === 'object'
+              ? priorityRes.data.matches
+              : {};
           priorityErrors = Array.isArray(priorityRes.data && priorityRes.data.errors)
             ? priorityRes.data.errors
             : [];
@@ -3177,6 +3314,9 @@
         if (globalRes.ok) {
           const result = globalRes.data || {};
           globalItems = core.uniqueTracks(result.items);
+          if (order === 'totalrank') {
+            globalItems = core.sortTracksByRelevance(globalItems, query);
+          }
           state.search.page = Math.max(1, Number(result.page) || 1);
           state.search.total = Math.max(
             0,
@@ -3203,6 +3343,7 @@
         ...priorityItems,
         ...globalItems.filter((track) => !priorityIds.has(track.bvid)),
       ];
+      recordPrioritySearchUsage(priorityCandidates, priorityOrigins, priorityMatches);
       state.search.globalError = globalError;
       state.search.hasSearched = true;
       state.search.loading = false;
@@ -3226,10 +3367,22 @@
       if (sequence !== searchSequence) return;
       const priorityIds = new Set(state.search.priorityItems.map((track) => track.bvid));
       const existing = new Set(state.search.items.map((track) => track.bvid));
+      const appended = [];
       for (const track of core.uniqueTracks(result.items)) {
         if (priorityIds.has(track.bvid) || existing.has(track.bvid)) continue;
-        state.search.items.push(track);
         existing.add(track.bvid);
+        appended.push(track);
+      }
+      if (order === 'totalrank') {
+        const previousGlobal = state.search.items.filter(
+          (track) => !priorityIds.has(track.bvid)
+        );
+        state.search.items = [
+          ...state.search.priorityItems,
+          ...core.sortTracksByRelevance([...previousGlobal, ...appended], query),
+        ];
+      } else {
+        state.search.items.push(...appended);
       }
       state.search.page = result.page || page;
       state.search.total = Math.max(
@@ -3400,6 +3553,9 @@
     updateProgressUI();
     syncPlaybackClasses();
     updateMiniPlayback();
+    if (next.status === 'playing' && !next.paused && next.bvid) {
+      recordPriorityPlayIfReady(next.bvid);
+    }
   }
 
   function handlePlayerTrack(payload) {
@@ -3418,6 +3574,7 @@
       state.library.queue[index] = { ...state.library.queue[index], ...track };
     }
     state.library.currentBvid = track.bvid;
+    armPriorityPlay(track.bvid);
     addRecent(track);
     persistLibrarySoon();
     ui.lastPlayerTrackKey = '';

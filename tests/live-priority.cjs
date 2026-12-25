@@ -2,14 +2,12 @@
 
 /*
  * Live regression for "优先账号":
- *  - logged-out phase: five built-in accounts enabled by default, config page controls,
- *    invalid/duplicate input, toggle, reorder, remove + add via space URL, login-required
- *    fallback, and "只看优先账号" empty state.
+ *  - logged-out phase: five built-in accounts are disabled by default, config controls,
+ *    invalid/duplicate input, toggle/reorder/remove/add, login fallback and prefer-only empty state.
  *  - logged-in phase (optional): set BILITUNE_LIVE_AUTH_PROFILE to a logged-in BiliTune
  *    user-data directory. The test copies it to a temp directory and never modifies the
- *    source profile. It verifies real per-account keyword results from the built-ins,
- *    load-more dedupe, prefer-only mode, the no-match fallback, re-enabling accounts and
- *    persistence across a restart.
+ *    source profile. It verifies top-5 relevance display, usage statistics, play counting
+ *    (including pause/resume not double-counting), unused-account advice and persistence.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -22,6 +20,8 @@ const {
   closeApp,
   getLibrary,
   searchOrRetry,
+  waitForState,
+  muteForTest,
 } = require('./lib/live-helpers.cjs');
 
 const DEFAULTS = core.builtInPriorityAccounts();
@@ -79,13 +79,34 @@ async function setAccountEnabled(page, mid, enabled) {
   await waitForEnabled(page, mid, enabled);
 }
 
-function assertDefaultAccounts(library) {
+async function setAllAccounts(page, enabled) {
+  for (const account of DEFAULTS) await setAccountEnabled(page, account.mid, enabled);
+}
+
+function assertDefaultList(library) {
   assert.equal(library.priorityDefaultsVersion, core.PRIORITY_DEFAULTS_VERSION);
   assert.deepEqual(
     library.priorityAccounts.map((account) => account.mid),
     DEFAULT_MIDS
   );
-  assert.ok(library.priorityAccounts.every((account) => account.enabled));
+}
+
+async function playFirstPlayablePriority(page) {
+  const rows = page.locator('.priority-result-list .track-row');
+  const count = await rows.count();
+  for (let index = 0; index < count; index += 1) {
+    const row = rows.nth(index);
+    const bvid = await row.getAttribute('data-bvid');
+    await row.locator('.track-main').click();
+    const state = await waitForState(
+      page,
+      (next) => (next.status === 'playing' || next.status === 'error') && next.bvid === bvid,
+      45000
+    );
+    if (state && state.status === 'playing') return bvid;
+    await sleep(500);
+  }
+  throw new Error('无法播放任何优先账号结果');
 }
 
 async function loggedOutPhase() {
@@ -94,7 +115,8 @@ async function loggedOutPhase() {
   try {
     const { page, errors } = session;
     let library = await getLibrary(page);
-    assertDefaultAccounts(library);
+    assertDefaultList(library);
+    assert.ok(library.priorityAccounts.every((account) => account.enabled === false));
     assert.equal(library.prioritySearchMode, 'prefer');
 
     await openAccounts(page);
@@ -104,7 +126,7 @@ async function loggedOutPhase() {
     await page.waitForSelector('.priority-account-row');
     assert.deepEqual(await accountOrder(page), DEFAULT_MIDS);
     assert.equal(await page.locator('.priority-account-row').count(), 5);
-    assert.equal(await page.locator('#navPriorityCount').innerText(), '5');
+    assert.equal(await page.locator('#navPriorityCount').isVisible(), false);
     assert.match(
       await page
         .locator(`.priority-account-row[data-mid="${DEFAULT_MIDS[0]}"] .priority-account-copy > span`)
@@ -116,10 +138,10 @@ async function loggedOutPhase() {
         await page
           .locator(`.priority-account-row[data-mid="${account.mid}"] .priority-switch`)
           .getAttribute('aria-checked'),
-        'true'
+        'false'
       );
     }
-    console.log('[PASS] 默认内置五个账号且全部启用，账号卡片带“内置”标记');
+    console.log('[PASS] 默认内置五个账号全部关闭，账号卡片带“内置”标记');
 
     await page.fill('#priorityInput', 'https://www.bilibili.com/video/BV1BZbSzZEGT');
     await page.press('#priorityInput', 'Enter');
@@ -136,10 +158,10 @@ async function loggedOutPhase() {
     assert.equal(await page.locator('.priority-account-row').count(), 5);
     console.log('[PASS] 重复 UID 会被识别并提示，不会重复添加');
 
-    await setAccountEnabled(page, DEFAULT_MIDS[0], false);
-    assert.equal(await page.locator('#navPriorityCount').innerText(), '4');
     await setAccountEnabled(page, DEFAULT_MIDS[0], true);
-    assert.equal(await page.locator('#navPriorityCount').innerText(), '5');
+    assert.equal(await page.locator('#navPriorityCount').innerText(), '1');
+    await setAccountEnabled(page, DEFAULT_MIDS[0], false);
+    assert.equal(await page.locator('#navPriorityCount').isVisible(), false);
 
     await page
       .locator(`.priority-account-row[data-mid="${DEFAULT_MIDS[0]}"] .priority-move-btn[aria-label^="下移"]`)
@@ -161,7 +183,7 @@ async function loggedOutPhase() {
       DEFAULT_MIDS[0]
     );
     assert.deepEqual(await accountOrder(page), DEFAULT_MIDS);
-    console.log('[PASS] 开关与上移/下移可用，顺序和启用状态正确');
+    console.log('[PASS] 开关与上移/下移可用，关闭状态和顺序正确');
 
     const removed = DEFAULTS[DEFAULTS.length - 1];
     await page.locator(`.priority-account-row[data-mid="${removed.mid}"] .priority-remove-btn`).click();
@@ -170,14 +192,12 @@ async function loggedOutPhase() {
       removed.mid
     );
     assert.deepEqual(await accountOrder(page), DEFAULT_MIDS.slice(0, -1));
-    assert.equal(await page.locator('#navPriorityCount').innerText(), '4');
     await addPriorityAccount(
       page,
       `https://space.bilibili.com/${removed.mid}/upload/video`,
       removed.mid
     );
     assert.deepEqual(await accountOrder(page), DEFAULT_MIDS);
-    assert.equal(await page.locator('#navPriorityCount').innerText(), '5');
     assert.match(
       await page
         .locator(`.priority-account-row[data-mid="${removed.mid}"] .priority-account-copy strong`)
@@ -191,9 +211,11 @@ async function loggedOutPhase() {
       'true'
     );
     library = await getLibrary(page);
-    assertDefaultAccounts(library);
+    assertDefaultList(library);
     console.log('[PASS] 移除末尾内置账号后，可通过空间链接加回并保持顺序');
 
+    await setAllAccounts(page, true);
+    assert.equal(await page.locator('#navPriorityCount').innerText(), '5');
     await page.fill('#searchInput', '晴天');
     await page.press('#searchInput', 'Enter');
     let info = await searchOrRetry(page);
@@ -231,7 +253,7 @@ async function loggedOutPhase() {
     assert.ok(info.rows > 0);
     library = await getLibrary(page);
     assert.equal(library.prioritySearchMode, 'prefer');
-    assertDefaultAccounts(library);
+    assertDefaultList(library);
     assert.equal(errors.length, 0, `renderer errors: ${errors.join(' | ')}`);
     console.log('[PASS] “只看优先账号”未登录时要求登录，可一键改为全站优先');
   } finally {
@@ -258,10 +280,15 @@ async function loggedInPhase(authSource) {
     await page.waitForSelector('.priority-account-row');
     assert.deepEqual(await accountOrder(page), DEFAULT_MIDS);
     assert.equal(await page.locator('.priority-account-row').count(), 5);
-    assert.equal(await page.locator('#navPriorityCount').innerText(), '5');
+    assert.equal(await page.locator('#navPriorityCount').isVisible(), false);
     let library = await getLibrary(page);
-    assertDefaultAccounts(library);
-    console.log('[PASS] 登录配置下默认启用五个内置账号，登录状态正确');
+    assertDefaultList(library);
+    assert.ok(library.priorityAccounts.every((item) => item.enabled === false));
+    console.log('[PASS] 登录配置下默认五个内置账号全部关闭，登录状态正确');
+
+    await setAllAccounts(page, true);
+    assert.equal(await page.locator('#navPriorityCount').innerText(), '5');
+    await muteForTest(page);
 
     await page.fill('#searchInput', '晴天');
     await page.press('#searchInput', 'Enter');
@@ -282,21 +309,73 @@ async function loggedInPhase(authSource) {
       };
     });
     assert.ok(counts.priority >= 1, 'expected at least one built-in priority match');
+    assert.ok(counts.priority <= core.PRIORITY_DISPLAY_LIMIT, 'priority results must be capped at five');
     assert.ok(counts.total > counts.priority, 'expected global fallback rows after priority rows');
     assert.ok(counts.firstRows.every((value) => value === 'true'));
     assert.ok(counts.laterRows.length > 0 && counts.laterRows.every((value) => value === 'false'));
     assert.equal(await page.locator('.priority-result-list .track-priority-tag').count(), counts.priority);
     assert.equal(await page.locator('.result-section-head').count(), 2);
     assert.match(await page.locator('.result-section-head').first().innerText(), /已查询 5 个账号/);
-    assert.match(await page.locator('.page-head-copy').innerText(), /优先账号命中/);
+    assert.match(await page.locator('.page-head-copy').innerText(), /优先账号展示/);
     assert.equal(await page.locator('.notice-bar').count(), 0);
     const authors = await page.locator('.priority-result-list .track-author b').allInnerTexts();
-    const uniqueAuthors = [...new Set(authors)];
-    assert.ok(uniqueAuthors.length >= 2, 'expected keyword results from multiple built-in accounts');
-    assert.ok(uniqueAuthors.every((name) => DEFAULT_NAMES.has(name)));
-    console.log(
-      `[PASS] 五个内置账号内“晴天”命中 ${counts.priority} 条（${uniqueAuthors.length} 个账号），置顶并带标记`
+    assert.ok(authors.every((name) => DEFAULT_NAMES.has(name)));
+    library = await getLibrary(page);
+    const topBvids = await page
+      .locator('.priority-result-list .track-row')
+      .evaluateAll((rows) => rows.map((row) => row.dataset.bvid));
+    for (const bvid of topBvids) {
+      assert.ok(DEFAULT_MIDS.includes(library.priorityAttribution[bvid]), 'displayed results need an account origin');
+    }
+    assert.ok(
+      core.priorityUsage(library.priorityStats, DEFAULT_MIDS[0]).searches >= 1,
+      'matching accounts outside the visible top five must still be counted'
     );
+    const searchedMids = Object.entries(library.priorityStats)
+      .filter(([, value]) => value.searches > 0)
+      .map(([mid]) => mid);
+    assert.ok(searchedMids.length >= 2, 'multiple matching accounts should accumulate search usage');
+    assert.ok(searchedMids.every((mid) => DEFAULT_MIDS.includes(mid)));
+    assert.ok(Object.values(library.priorityStats).every((value) => value.plays === 0));
+    console.log(
+      `[PASS] 启用五个账号后，“晴天”最多展示 ${counts.priority} 条优先结果，并统计所有命中账号的检索次数`
+    );
+
+    const beforeStats = library.priorityStats;
+    const playedBvid = await playFirstPlayablePriority(page);
+    let latest = await getLibrary(page);
+    const origin = latest.priorityAttribution[playedBvid];
+    assert.ok(origin && DEFAULT_MIDS.includes(origin), 'played video should have an account origin');
+    const beforePlays = core.priorityUsage(beforeStats, origin).plays;
+    let afterPlay = latest;
+    const playDeadline = Date.now() + 6000;
+    while (Date.now() < playDeadline) {
+      afterPlay = await getLibrary(page);
+      if (core.priorityUsage(afterPlay.priorityStats, origin).plays > beforePlays) break;
+      await sleep(200);
+    }
+    assert.equal(core.priorityUsage(afterPlay.priorityStats, origin).plays, beforePlays + 1);
+
+    await page.locator('#playBtn').click();
+    let paused = await waitForState(
+      page,
+      (next) => next.status === 'paused' && next.bvid === playedBvid,
+      10000
+    );
+    assert.equal(paused.status, 'paused');
+    await page.locator('#playBtn').click();
+    let resumed = await waitForState(
+      page,
+      (next) => next.status === 'playing' && next.bvid === playedBvid,
+      20000
+    );
+    assert.equal(resumed.status, 'playing');
+    await sleep(600);
+    const afterResume = await getLibrary(page);
+    assert.equal(core.priorityUsage(afterResume.priorityStats, origin).plays, beforePlays + 1);
+    await page.locator('#playBtn').click();
+    await waitForState(page, (next) => next.status === 'paused', 10000);
+    console.log('[PASS] 优先账号内容播放成功后计数 +1，暂停/继续不会重复计数');
 
     const beforeMore = await page.locator('.track-row').count();
     await page.locator('.load-more-wrap .btn').click();
@@ -344,20 +423,39 @@ async function loggedInPhase(authSource) {
       .click();
     info = await searchOrRetry(page);
     assert.ok(info.rows > 0);
-    assert.equal(await page.locator('.track-row').count(), await page.locator('.priority-result-list .track-row').count());
+    const onlyRows = await page.locator('.track-row').count();
+    assert.ok(onlyRows >= 1 && onlyRows <= core.PRIORITY_DISPLAY_LIMIT);
+    assert.equal(onlyRows, await page.locator('.priority-result-list .track-row').count());
     assert.equal(await page.locator('.result-section-head').count(), 1);
     assert.equal(await page.locator('.priority-empty-note').count(), 0);
     assert.ok(
       (await page.locator('.filter-note').allInnerTexts()).some((text) => text.includes('仅优先账号'))
     );
-    console.log('[PASS] “只看优先账号”只展示内置优先账号的匹配结果');
+    assert.match(
+      await page.locator('.load-more-wrap').innerText(),
+      /最多展示 5 条匹配/
+    );
+    console.log('[PASS] “只看优先账号”只展示最多 5 条优先结果');
 
-    // Keep only Sony Music China (which has no Jay Chou upload): the empty-state path.
     await openAccounts(page);
     for (const other of DEFAULTS.slice(1)) {
       await setAccountEnabled(page, other.mid, false);
     }
     assert.equal(await page.locator('#navPriorityCount').innerText(), '1');
+
+    // Sony alone has “晴天” matches but no Jay Chou song. Repeating a cached query
+    // builds up its search-hit count so the unused-account advice can be exercised.
+    for (let round = 0; round < 3; round += 1) {
+      await page.fill('#searchInput', '晴天');
+      await page.press('#searchInput', 'Enter');
+      info = await searchOrRetry(page);
+      assert.ok(info.rows > 0);
+    }
+    library = await getLibrary(page);
+    const sony = DEFAULTS[0];
+    assert.equal(core.priorityUsage(library.priorityStats, sony.mid).plays, 0);
+    assert.ok(core.priorityUsage(library.priorityStats, sony.mid).searches >= 5);
+
     await page.fill('#searchInput', '周杰伦 晴天');
     await page.press('#searchInput', 'Enter');
     info = await searchOrRetry(page);
@@ -385,26 +483,47 @@ async function loggedInPhase(authSource) {
       await setAccountEnabled(page, other.mid, true);
     }
     assert.equal(await page.locator('#navPriorityCount').innerText(), '5');
+    await page.waitForFunction(
+      (mid) =>
+        document
+          .querySelector(`.priority-account-row[data-mid="${mid}"] .priority-unused-hint`)
+          ?.textContent.includes('建议关闭'),
+      sony.mid
+    );
+    const sonyRow = page.locator(`.priority-account-row[data-mid="${sony.mid}"]`);
+    assert.match(await sonyRow.locator('.priority-usage-count').innerText(), /检索命中 5 次/);
+    assert.match(await sonyRow.locator('.priority-unused-hint').innerText(), /仍未播放，建议关闭/);
+    await sonyRow.locator('.priority-unused-close').click();
+    await waitForEnabled(page, sony.mid, false);
+    assert.equal(await page.locator('#navPriorityCount').innerText(), '4');
+    assert.equal(await page.locator(`.priority-account-row[data-mid="${sony.mid}"] .priority-unused-hint`).count(), 0);
     library = await getLibrary(page);
-    assertDefaultAccounts(library);
-    assert.equal(library.prioritySearchMode, 'prefer');
-    console.log('[PASS] 重新启用其余四个内置账号后，五个账号再次全部启用');
+    assert.equal(library.priorityAccounts.find((item) => item.mid === sony.mid).enabled, false);
+    const expectedEnabled = Object.fromEntries(
+      library.priorityAccounts.map((item) => [item.mid, item.enabled])
+    );
     assert.equal(errors.length, 0, `renderer errors: ${errors.join(' | ')}`);
+    console.log('[PASS] 频繁命中但从未播放的账号提示关闭，一键关闭后提示消失');
 
     await closeApp(session);
     session = await launchApp({ userData: authCopy });
     page = session.page;
     await sleep(700);
     library = await getLibrary(page);
-    assertDefaultAccounts(library);
+    assertDefaultList(library);
     assert.equal(library.prioritySearchMode, 'prefer');
-    assert.equal(await page.locator('#navPriorityCount').innerText(), '5');
+    assert.deepEqual(
+      Object.fromEntries(library.priorityAccounts.map((item) => [item.mid, item.enabled])),
+      expectedEnabled
+    );
+    assert.ok(core.priorityUsage(library.priorityStats, sony.mid).searches >= 5);
+    assert.equal(await page.locator('#navPriorityCount').innerText(), '4');
     await openAccounts(page);
     await page.waitForSelector('.priority-account-row');
     assert.deepEqual(await accountOrder(page), DEFAULT_MIDS);
     assert.match(await page.locator('#priorityLoginStatus').innerText(), /已登录/);
     assert.equal(session.errors.length, 0, `relaunch errors: ${session.errors.join(' | ')}`);
-    console.log('[PASS] 重启后内置账号、顺序、启用状态、模式与登录状态均恢复');
+    console.log('[PASS] 重启后账号开关、统计、搜索模式与登录状态均恢复');
   } finally {
     await closeApp(session);
     fs.rmSync(authCopy, { recursive: true, force: true });

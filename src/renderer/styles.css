@@ -3077,6 +3077,61 @@ select:focus-visible,
   white-space: nowrap;
 }
 
+.priority-usage-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 1px;
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.priority-usage-line .priority-usage-count {
+  overflow: visible;
+  color: var(--text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.priority-usage-line .priority-unused-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: visible;
+  color: #ffb392;
+  font-size: 10px;
+  line-height: 1.5;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.priority-unused-hint .icon {
+  flex: none;
+}
+
+.priority-unused-close {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid rgba(255, 171, 130, 0.28);
+  border-radius: 6px;
+  background: rgba(255, 125, 107, 0.1);
+  color: #ffc5ae;
+  font-size: 10px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.priority-unused-close:hover {
+  background: rgba(255, 125, 107, 0.18);
+  color: #fff;
+}
+
 .priority-account-controls {
   display: flex;
   flex: none;

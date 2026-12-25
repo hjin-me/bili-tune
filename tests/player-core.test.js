@@ -145,50 +145,78 @@ test('normalizePriorityAccounts keeps order, deduplicates, validates and caps at
   assert.equal(core.normalizePriorityAccounts('not an array').length, 0);
 });
 
-test('built-in priority accounts are the five enabled music labels in order', () => {
+test('built-in priority accounts are the five disabled music labels in order', () => {
   const accounts = core.builtInPriorityAccounts();
   assert.deepEqual(
     accounts.map((account) => [account.mid, account.name, account.enabled]),
     [
-      ['486906719', '索尼音乐中国', true],
-      ['669334488', '环球音乐中国', true],
-      ['402585256', '华纳音乐国际', true],
-      ['37791459', '太合音乐', true],
-      ['1074051227', 'avex爱贝克思', true],
+      ['486906719', '索尼音乐中国', false],
+      ['669334488', '环球音乐中国', false],
+      ['402585256', '华纳音乐国际', false],
+      ['37791459', '太合音乐', false],
+      ['1074051227', 'avex爱贝克思', false],
     ]
   );
   assert.equal(accounts.length, core.PRIORITY_ACCOUNT_LIMIT);
   assert.ok(accounts.every((account) => /^https:\/\/.+\.hdslb\.com\//.test(account.face)));
-  assert.equal(core.PRIORITY_DEFAULTS_VERSION, 1);
+  assert.equal(core.PRIORITY_DEFAULTS_VERSION, 2);
   assert.equal(core.isBuiltInPriorityAccount('486906719'), true);
   assert.equal(core.isBuiltInPriorityAccount('123'), false);
   accounts[0].name = '被修改的临时对象';
   assert.equal(core.builtInPriorityAccounts()[0].name, '索尼音乐中国');
 });
 
-test('applyPriorityAccountDefaults appends missing built-ins once without replacing user choices', () => {
-  const migrated = core.applyPriorityAccountDefaults(
-    [{ mid: '486906719', name: '我的索尼备注', enabled: false }],
-    undefined
-  );
+test('applyPriorityAccountDefaults rolls built-ins out disabled once and respects later choices', () => {
+  const fresh = core.applyPriorityAccountDefaults([], undefined);
   assert.deepEqual(
-    migrated.map((account) => account.mid),
+    fresh.map((account) => account.mid),
     ['486906719', '669334488', '402585256', '37791459', '1074051227']
   );
-  assert.equal(migrated[0].name, '我的索尼备注');
-  assert.equal(migrated[0].enabled, false);
-  assert.equal(migrated[1].enabled, true);
+  assert.ok(fresh.every((account) => account.enabled === false));
 
-  // Once the default revision is stored, clearing the list is respected.
+  // The previous default had built-ins enabled; the one-time upgrade turns them off,
+  // but leaves custom accounts enabled and preserves stored names/order.
+  const legacy = core.applyPriorityAccountDefaults(
+    [
+      { mid: '486906719', name: '我的索尼备注', enabled: true },
+      { mid: '300000000', name: '自选账号', enabled: true },
+    ],
+    1
+  );
+  assert.deepEqual(
+    legacy.map((account) => account.mid),
+    ['486906719', '300000000', '669334488', '402585256', '37791459']
+  );
+  assert.deepEqual(
+    legacy.map((account) => account.enabled),
+    [false, true, false, false, false]
+  );
+  assert.equal(legacy[0].name, '我的索尼备注');
+
+  // Once the current revision is stored, explicit choices (and a cleared list) persist.
+  const version2 = core.applyPriorityAccountDefaults(
+    [
+      { mid: '486906719', enabled: true },
+      { mid: '669334488', enabled: false },
+    ],
+    core.PRIORITY_DEFAULTS_VERSION
+  );
+  assert.deepEqual(
+    version2.map((account) => [account.mid, account.enabled]),
+    [
+      ['486906719', true],
+      ['669334488', false],
+    ]
+  );
   assert.deepEqual(
     core.applyPriorityAccountDefaults([], core.PRIORITY_DEFAULTS_VERSION),
     []
   );
   assert.deepEqual(
     core
-      .applyPriorityAccountDefaults(migrated, core.PRIORITY_DEFAULTS_VERSION)
+      .applyPriorityAccountDefaults(fresh, core.PRIORITY_DEFAULTS_VERSION)
       .map((account) => account.mid),
-    migrated.map((account) => account.mid)
+    fresh.map((account) => account.mid)
   );
 
   // A full user list keeps all of its slots; built-ins never displace custom accounts.
@@ -201,18 +229,114 @@ test('applyPriorityAccountDefaults appends missing built-ins once without replac
     full.map((account) => account.mid),
     custom.map((account) => account.mid)
   );
+});
 
-  // With room, missing built-ins are appended in their built-in order.
-  const mixed = core.applyPriorityAccountDefaults(
-    [
-      { mid: '300000000', name: '自选账号' },
-      { mid: '669334488', name: '我的环球备注' },
-    ],
-    undefined
+test('relevance scoring puts exact and phrase matches ahead of fuzzy matches', () => {
+  const exact = core.relevanceScore('晴天', { title: '晴天', author: '周杰伦' });
+  const bracketed = core.relevanceScore('晴天', { title: '《晴天》- 周杰伦', author: '周杰伦' });
+  const fuzzy = core.relevanceScore('晴天', { title: '明天晴空万里', author: '龚俊' });
+  assert.ok(exact > bracketed);
+  assert.ok(bracketed > fuzzy);
+
+  const fullQuery = core.relevanceScore('周杰伦 晴天', { title: '周杰伦 - 晴天' });
+  const oneTerm = core.relevanceScore('周杰伦 晴天', { title: '晴天' });
+  assert.ok(fullQuery > oneTerm);
+  assert.ok(core.relevanceScore('周杰伦晴天', { title: '周杰伦 - 晴天' }) > 0);
+
+  const sorted = core.sortTracksByRelevance(
+    [{ title: '明天晴空万里' }, { title: '晴天' }, { title: '《晴天》- 周杰伦' }],
+    '晴天'
+  );
+  assert.equal(sorted[0].title, '晴天');
+  assert.equal(sorted[sorted.length - 1].title, '明天晴空万里');
+  const stable = core.sortTracksByRelevance([{ title: '甲' }, { title: '乙' }], '无关词');
+  assert.deepEqual(
+    stable.map((track) => track.title),
+    ['甲', '乙']
+  );
+});
+
+test('rankPriorityCandidates follows the selected sort across merged accounts', () => {
+  const tracks = [
+    { bvid: 'A', title: '明天晴空万里', viewCount: 100, publishedAt: 300, favoriteCount: 0 },
+    { bvid: 'B', title: '晴天', viewCount: 10, publishedAt: 100, favoriteCount: 0 },
+    { bvid: 'C', title: '晴天娃娃', viewCount: 50, publishedAt: 200, favoriteCount: 3 },
+  ];
+  assert.deepEqual(
+    core.rankPriorityCandidates(tracks, '晴天', 'totalrank').map((track) => track.bvid),
+    ['B', 'C', 'A']
   );
   assert.deepEqual(
-    mixed.map((account) => account.mid),
-    ['300000000', '669334488', '486906719', '402585256', '37791459']
+    core.rankPriorityCandidates(tracks, '晴天', 'click').map((track) => track.bvid),
+    ['A', 'C', 'B']
   );
-  assert.equal(mixed[1].name, '我的环球备注');
+  assert.deepEqual(
+    core.rankPriorityCandidates(tracks, '晴天', 'pubdate').map((track) => track.bvid),
+    ['A', 'C', 'B']
+  );
+  assert.deepEqual(
+    core.rankPriorityCandidates(tracks, '晴天', 'stow').map((track) => track.bvid),
+    ['C', 'A', 'B']
+  );
+  const noFavourites = tracks.map((track) => ({ ...track, favoriteCount: 0 }));
+  assert.deepEqual(
+    core.rankPriorityCandidates(noFavourites, '晴天', 'stow').map((track) => track.bvid),
+    ['A', 'B', 'C']
+  );
+});
+
+test('priority usage flags enabled accounts shown five times with no plays', () => {
+  const stats = {
+    '486906719': { searches: 5, plays: 0 },
+    '669334488': { searches: 4, plays: 0 },
+    '402585256': { searches: 5, plays: 1 },
+    '37791459': { searches: 9, plays: 0 },
+  };
+  assert.equal(core.PRIORITY_USAGE_THRESHOLD, 5);
+  assert.equal(
+    core.isPriorityAccountUnderused({ mid: '486906719', enabled: true }, stats),
+    true
+  );
+  assert.equal(
+    core.isPriorityAccountUnderused({ mid: '669334488', enabled: true }, stats),
+    false
+  );
+  assert.equal(
+    core.isPriorityAccountUnderused({ mid: '402585256', enabled: true }, stats),
+    false
+  );
+  assert.equal(
+    core.isPriorityAccountUnderused({ mid: '37791459', enabled: true }, stats),
+    true
+  );
+  assert.equal(
+    core.isPriorityAccountUnderused({ mid: '37791459', enabled: false }, stats),
+    false
+  );
+  assert.deepEqual(core.priorityUsage(stats, 'missing'), { searches: 0, plays: 0 });
+});
+
+test('priority usage and attribution sanitizers reject junk and cap stored history', () => {
+  const stats = core.normalizePriorityStats({
+    '486906719': { searches: '5', plays: 2.9 },
+    bad: { searches: 5, plays: 0 },
+    '669334488': { searches: -1, plays: 0 },
+    '402585256': { searches: 0, plays: 3 },
+  });
+  assert.deepEqual(stats, {
+    '486906719': { searches: 5, plays: 2 },
+    '402585256': { searches: 0, plays: 3 },
+  });
+
+  const raw = {};
+  for (let index = 0; index < 802; index += 1) {
+    raw['BV' + index.toString(36).toUpperCase().padStart(10, '0')] = '486906719';
+  }
+  raw['not-a-bvid'] = '486906719';
+  raw['BV1Y7LbztEQE'] = 'bad-mid';
+  const attribution = core.normalizePriorityAttribution(raw);
+  assert.equal(Object.keys(attribution).length, core.PRIORITY_ATTRIBUTION_LIMIT);
+  assert.equal(attribution['not-a-bvid'], undefined);
+  assert.equal(attribution['BV1Y7LbztEQE'], undefined);
+  assert.equal(attribution['BV' + (801).toString(36).toUpperCase().padStart(10, '0')], '486906719');
 });

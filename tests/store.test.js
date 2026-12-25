@@ -73,7 +73,7 @@ test('JsonStore round-trips data and tolerates corrupt or missing files', (t) =>
 test('sanitizeLibrary persists priority accounts and search mode safely', () => {
   const input = {
     prioritySearchMode: 'only',
-    priorityDefaultsVersion: 1,
+    priorityDefaultsVersion: 2,
     priorityAccounts: [
       {
         mid: '486906719',
@@ -85,6 +85,16 @@ test('sanitizeLibrary persists priority accounts and search mode safely', () => 
       { mid: '486906719', name: '重复帐号' },
       { mid: 'not-a-mid', name: '无效' },
     ],
+    priorityStats: {
+      '486906719': { searches: 7, plays: 2 },
+      bad: { searches: 3, plays: 0 },
+      '669334488': { searches: 0, plays: 1 },
+    },
+    priorityAttribution: {
+      BV1Y7LbztEQE: '486906719',
+      'not-a-bvid': '486906719',
+      BV13N41157HQ: 'bad',
+    },
   };
   const clean = sanitizeLibrary(input);
   assert.equal(clean.prioritySearchMode, 'only');
@@ -98,37 +108,65 @@ test('sanitizeLibrary persists priority accounts and search mode safely', () => 
     enabled: true,
   });
   assert.equal(sanitizeLibrary({ prioritySearchMode: 'weird' }).prioritySearchMode, 'prefer');
-  assert.equal(clean.priorityDefaultsVersion, 1);
+  assert.equal(clean.priorityDefaultsVersion, 2);
+  assert.deepEqual(clean.priorityStats, {
+    '486906719': { searches: 7, plays: 2 },
+    '669334488': { searches: 0, plays: 1 },
+  });
+  assert.deepEqual(clean.priorityAttribution, { BV1Y7LbztEQE: '486906719' });
 });
 
-test('sanitizeLibrary seeds and migrates the five built-in priority accounts once', () => {
+test('sanitizeLibrary seeds disabled built-ins and turns legacy built-ins off once', () => {
   const fresh = sanitizeLibrary({});
   assert.deepEqual(
     fresh.priorityAccounts.map((account) => account.mid),
     ['486906719', '669334488', '402585256', '37791459', '1074051227']
   );
-  assert.ok(fresh.priorityAccounts.every((account) => account.enabled));
-  assert.equal(fresh.priorityDefaultsVersion, 1);
+  assert.ok(fresh.priorityAccounts.every((account) => account.enabled === false));
+  assert.equal(fresh.priorityDefaultsVersion, 2);
 
   const legacy = sanitizeLibrary({
     prioritySearchMode: 'only',
-    priorityAccounts: [{ mid: '486906719', name: '我的索尼备注', enabled: false }],
+    priorityAccounts: [
+      { mid: '486906719', name: '我的索尼备注', enabled: true },
+      { mid: '300000000', name: '自选账号', enabled: true },
+    ],
   });
   assert.equal(legacy.priorityAccounts.length, 5);
   assert.equal(legacy.priorityAccounts[0].name, '我的索尼备注');
-  assert.equal(legacy.priorityAccounts[0].enabled, false);
-  assert.equal(legacy.priorityAccounts[1].mid, '669334488');
-  assert.equal(legacy.priorityAccounts[1].enabled, true);
+  assert.deepEqual(
+    legacy.priorityAccounts.map((account) => account.mid),
+    ['486906719', '300000000', '669334488', '402585256', '37791459']
+  );
+  assert.deepEqual(
+    legacy.priorityAccounts.map((account) => account.enabled),
+    [false, true, false, false, false]
+  );
   assert.equal(legacy.prioritySearchMode, 'only');
-  assert.equal(legacy.priorityDefaultsVersion, 1);
+  assert.equal(legacy.priorityDefaultsVersion, 2);
+
+  const previousDefaults = sanitizeLibrary({
+    priorityDefaultsVersion: 1,
+    priorityAccounts: fresh.priorityAccounts.map((account) => ({
+      ...account,
+      enabled: true,
+    })),
+  });
+  assert.ok(previousDefaults.priorityAccounts.every((account) => !account.enabled));
 
   // After the migration marker exists, an explicitly cleared list stays cleared.
   const cleared = sanitizeLibrary({
     priorityAccounts: [],
-    priorityDefaultsVersion: 1,
+    priorityDefaultsVersion: 2,
   });
   assert.deepEqual(cleared.priorityAccounts, []);
-  assert.equal(cleared.priorityDefaultsVersion, 1);
+  assert.equal(cleared.priorityDefaultsVersion, 2);
+  const reenabled = sanitizeLibrary({
+    priorityAccounts: [{ mid: '486906719', enabled: true }],
+    priorityDefaultsVersion: 2,
+  });
+  assert.equal(reenabled.priorityAccounts.length, 1);
+  assert.equal(reenabled.priorityAccounts[0].enabled, true);
 
   const custom = Array.from({ length: 5 }, (_, index) => ({
     mid: String(300000000 + index),

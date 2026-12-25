@@ -11,9 +11,13 @@
   const REPEAT_MODES = ['list', 'one', 'shuffle'];
   const PRIORITY_ACCOUNT_LIMIT = 5;
   const PRIORITY_SEARCH_MODES = ['prefer', 'only'];
-  const PRIORITY_DEFAULTS_VERSION = 1;
+  const PRIORITY_DEFAULTS_VERSION = 2;
+  const PRIORITY_DISPLAY_LIMIT = 5;
+  const PRIORITY_USAGE_THRESHOLD = 5;
+  const PRIORITY_ATTRIBUTION_LIMIT = 800;
+  const ACCOUNT_MID_RE = /^[1-9]\d{0,19}$/;
 
-  /** Public account metadata snapshot; these are seeded as enabled priority accounts. */
+  /** Public account metadata snapshot; these are seeded as disabled priority accounts. */
   const BUILT_IN_PRIORITY_ACCOUNTS = Object.freeze(
     [
       {
@@ -22,7 +26,7 @@
         face: 'https://i2.hdslb.com/bfs/face/6bc95d0670863d36bf9167a37b825c39ce258506.jpg',
         fans: 970240,
         archiveCount: 267838,
-        enabled: true,
+        enabled: false,
       },
       {
         mid: '669334488',
@@ -30,7 +34,7 @@
         face: 'https://i0.hdslb.com/bfs/face/11ad74a0cf807b9896656ef9987e1b833aa11f8a.jpg',
         fans: 459378,
         archiveCount: 181370,
-        enabled: true,
+        enabled: false,
       },
       {
         mid: '402585256',
@@ -38,7 +42,7 @@
         face: 'https://i1.hdslb.com/bfs/face/00e0f45084c0c84b8e07247046d6daaa1a3f14a4.jpg',
         fans: 362573,
         archiveCount: 72533,
-        enabled: true,
+        enabled: false,
       },
       {
         mid: '37791459',
@@ -46,7 +50,7 @@
         face: 'https://i0.hdslb.com/bfs/face/0bafd95207199f8b76505208c1bf65ac7e57db7e.jpg',
         fans: 71289,
         archiveCount: 8268,
-        enabled: true,
+        enabled: false,
       },
       {
         mid: '1074051227',
@@ -54,7 +58,7 @@
         face: 'https://i2.hdslb.com/bfs/face/f68c094dae009503060beaacd417d9a902526d96.jpg',
         fans: 32354,
         archiveCount: 4360,
-        enabled: true,
+        enabled: false,
       },
     ].map((account) => Object.freeze(account))
   );
@@ -241,19 +245,169 @@
   }
 
   /**
-   * One-time rollout of the built-in list. Existing accounts (and disabled states)
-   * win: missing built-ins are appended only while there is room under the cap.
+   * One-time rollout of the built-in list. Until revision 2, built-ins were enabled by
+   * default; revision 2 switches them off once and adds missing ones disabled. Later
+   * user choices are untouched because the stored version is already current.
    */
   function applyPriorityAccountDefaults(list, version) {
     const accounts = normalizePriorityAccounts(list);
     const applied = Number(version);
     if (Number.isFinite(applied) && applied >= PRIORITY_DEFAULTS_VERSION) return accounts;
     for (const builtIn of builtInPriorityAccounts()) {
-      if (accounts.length >= PRIORITY_ACCOUNT_LIMIT) break;
-      if (accounts.some((account) => account.mid === builtIn.mid)) continue;
-      accounts.push({ ...builtIn, enabled: true });
+      const existing = accounts.find((account) => account.mid === builtIn.mid);
+      if (existing) {
+        existing.enabled = false;
+        continue;
+      }
+      if (accounts.length >= PRIORITY_ACCOUNT_LIMIT) continue;
+      accounts.push({ ...builtIn, enabled: false });
     }
     return accounts;
+  }
+
+  function normalizePriorityStats(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    let count = 0;
+    for (const [mid, value] of Object.entries(raw)) {
+      if (!ACCOUNT_MID_RE.test(mid) || !value || typeof value !== 'object') continue;
+      const searches = Math.max(0, Math.floor(Number(value.searches) || 0));
+      const plays = Math.max(0, Math.floor(Number(value.plays) || 0));
+      if (searches === 0 && plays === 0) continue;
+      out[mid] = {
+        searches: Math.min(searches, 1000000000),
+        plays: Math.min(plays, 1000000000),
+      };
+      count += 1;
+      if (count >= 30) break;
+    }
+    return out;
+  }
+
+  /** Which priority account originally supplied a searched video. */
+  function normalizePriorityAttribution(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    const entries = [];
+    for (const [bvid, mid] of Object.entries(raw)) {
+      const value = String(mid == null ? '' : mid);
+      if (BVID_RE.test(bvid) && ACCOUNT_MID_RE.test(value)) entries.push([bvid, value]);
+    }
+    for (const [bvid, mid] of entries.slice(-PRIORITY_ATTRIBUTION_LIMIT)) out[bvid] = mid;
+    return out;
+  }
+
+  function priorityUsage(stats, mid) {
+    const entry = stats && typeof stats === 'object' ? stats[mid] : null;
+    return {
+      searches: Math.max(0, Math.floor(Number(entry && entry.searches) || 0)),
+      plays: Math.max(0, Math.floor(Number(entry && entry.plays) || 0)),
+    };
+  }
+
+  /** Search hits but never played: offer to switch the priority account off. */
+  function isPriorityAccountUnderused(account, stats) {
+    if (!account || account.enabled === false) return false;
+    const usage = priorityUsage(stats, account.mid);
+    return usage.searches >= PRIORITY_USAGE_THRESHOLD && usage.plays === 0;
+  }
+
+  function normalizeRelevanceText(value) {
+    return String(value == null ? '' : value)
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[\s\u3000]+/g, ' ')
+      .trim();
+  }
+
+  function compactRelevanceText(value) {
+    return normalizeRelevanceText(value).replace(/[^\p{L}\p{N}#&]+/gu, '');
+  }
+
+  function relevanceTerms(query) {
+    const normalized = normalizeRelevanceText(query);
+    if (!normalized) return [];
+    const terms = normalized
+      .split(/[^\p{L}\p{N}#&]+/u)
+      .map(compactRelevanceText)
+      .filter(Boolean);
+    return [...new Set(terms)];
+  }
+
+  function characterBigrams(text) {
+    const chars = Array.from(text);
+    const out = [];
+    for (let index = 0; index < chars.length - 1; index += 1) {
+      out.push(chars[index] + chars[index + 1]);
+    }
+    return out;
+  }
+
+  /**
+   * A deliberately small relevance score: exact phrase > query terms in the title >
+   * author/description hits, plus partial credit for overlapping character bigrams.
+   * No extra network calls or heavy fuzzy matching.
+   */
+  function relevanceScore(query, track) {
+    if (!track || typeof track !== 'object') return 0;
+    const compactQuery = compactRelevanceText(query);
+    const terms = relevanceTerms(query);
+    if (!compactQuery || terms.length === 0) return 0;
+    const title = compactRelevanceText(track.title);
+    const author = compactRelevanceText(track.author);
+    const description = compactRelevanceText(track.description);
+    let score = 0;
+    if (title === compactQuery) score += 40;
+    else if (title.includes(compactQuery)) score += 22;
+    if (title.startsWith(compactQuery)) score += 6;
+    let titleHits = 0;
+    for (const term of terms) {
+      if (title.includes(term)) {
+        titleHits += 1;
+        score += 8;
+        if (title.startsWith(term)) score += 2;
+      }
+      if (author.includes(term)) score += 3;
+      if (description.includes(term)) score += 1;
+    }
+    if (terms.length > 1 && titleHits === terms.length) score += 5;
+    const queryBigrams = new Set(characterBigrams(compactQuery));
+    if (queryBigrams.size > 0) {
+      let hits = 0;
+      for (const bigram of new Set(characterBigrams(title))) {
+        if (queryBigrams.has(bigram)) hits += 1;
+      }
+      score += Math.min(12, Math.round((hits / queryBigrams.size) * 12));
+    }
+    return score;
+  }
+
+  function sortTracksByRelevance(tracks, query) {
+    if (!Array.isArray(tracks)) return [];
+    return tracks
+      .map((track, index) => ({ track, index, score: relevanceScore(query, track) }))
+      .sort((left, right) => right.score - left.score || left.index - right.index)
+      .map((entry) => entry.track);
+  }
+
+  /** Merge candidates from several accounts under the selected sort, then let the caller cap them. */
+  function rankPriorityCandidates(tracks, query, order) {
+    const list = Array.isArray(tracks) ? tracks.slice() : [];
+    if (order === 'totalrank') return sortTracksByRelevance(list, query);
+    const valueOf =
+      order === 'click'
+        ? (track) => Number(track.viewCount) || 0
+        : order === 'pubdate'
+          ? (track) => Number(track.publishedAt) || 0
+          : order === 'stow'
+            ? (track) => Number(track.favoriteCount) || 0
+            : null;
+    if (!valueOf) return list;
+    if (order === 'stow' && !list.some((track) => valueOf(track) > 0)) return list;
+    return list
+      .map((track, index) => ({ track, index, value: valueOf(track) }))
+      .sort((left, right) => right.value - left.value || left.index - right.index)
+      .map((entry) => entry.track);
   }
 
   /** Pull a BV id out of normal video URLs, including URL variants with a share query. */
@@ -325,6 +479,9 @@
     PRIORITY_ACCOUNT_LIMIT,
     PRIORITY_SEARCH_MODES,
     PRIORITY_DEFAULTS_VERSION,
+    PRIORITY_DISPLAY_LIMIT,
+    PRIORITY_USAGE_THRESHOLD,
+    PRIORITY_ATTRIBUTION_LIMIT,
     BUILT_IN_PRIORITY_ACCOUNTS,
     clamp,
     cleanString,
@@ -340,6 +497,13 @@
     builtInPriorityAccounts,
     isBuiltInPriorityAccount,
     applyPriorityAccountDefaults,
+    normalizePriorityStats,
+    normalizePriorityAttribution,
+    priorityUsage,
+    isPriorityAccountUnderused,
+    relevanceScore,
+    sortTracksByRelevance,
+    rankPriorityCandidates,
     extractBvid,
     cycleRepeat,
     nextIndex,

@@ -352,6 +352,9 @@ test('searchPriorityAccounts signs requests, caches hits and returns Bilibili tr
   assert.equal(result.items.length, 2);
   assert.equal(result.items[0].title, '晴天 蒋卓嘉');
   assert.equal(result.items[0].url, 'https://www.bilibili.com/video/BV1Y7LbztEQE');
+  assert.equal(result.origins.BV1Y7LbztEQE, '486906719');
+  assert.equal(result.origins.BV13N41157HQ, '486906719');
+  assert.deepEqual(result.matches, { '486906719': 2 });
 
   const url = new URL(calls[0]);
   assert.equal(url.origin + url.pathname, 'https://api.bilibili.com/x/space/wbi/arc/search');
@@ -387,6 +390,8 @@ test('priority search reports login-required without network calls when logged o
   assert.equal(calls.length, 0);
   assert.equal(result.items.length, 0);
   assert.equal(result.searched, 0);
+  assert.deepEqual(result.origins, {});
+  assert.deepEqual(result.matches, {});
   assert.equal(result.errors.length, 2);
   assert.equal(result.errors[0].code, 'LOGIN_REQUIRED');
 });
@@ -428,6 +433,9 @@ test('priority search preserves account order and deduplicates videos across acc
     ['BV1Y7LbztEQE', 'BV13N41157HQ', 'BV1xx411c7mD']
   );
   assert.equal(result.items[2].author, '第二个账号');
+  assert.equal(result.origins.BV1Y7LbztEQE, '486906719');
+  assert.equal(result.origins.BV1xx411c7mD, '200000001');
+  assert.deepEqual(result.matches, { '486906719': 2, '200000001': 2 });
 });
 
 test('a risk-control error stops further accounts but keeps earlier successes', async () => {
