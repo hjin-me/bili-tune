@@ -1,0 +1,71 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { sanitizeLibrary, JsonStore, emptyLibrary } = require('../src/main/store');
+
+function bvid(index) {
+  return 'BV' + index.toString(36).toUpperCase().padStart(10, '0');
+}
+
+function track(index) {
+  return {
+    bvid: bvid(index),
+    title: `Track ${index}`,
+    author: 'Author',
+    durationSeconds: 200 + index,
+  };
+}
+
+test('sanitizeLibrary validates current track, deduplicates lists and clamps audio settings', () => {
+  const recent = Array.from({ length: 95 }, (_, index) => track(index));
+  const input = {
+    queue: [track(2), track(1), track(2)],
+    currentBvid: bvid(1),
+    favorites: [track(1), track(3), track(1)],
+    recent,
+    repeatMode: 'shuffle',
+    volume: 3,
+    muted: 1,
+    searchHistory: [' 晴天 ', '晴天', '', '轻音乐', '轻音乐'],
+  };
+  const clean = sanitizeLibrary(input);
+  assert.deepEqual(clean.queue.map((item) => item.bvid), [bvid(2), bvid(1)]);
+  assert.equal(clean.currentBvid, bvid(1));
+  assert.deepEqual(clean.favorites.map((item) => item.bvid), [bvid(1), bvid(3)]);
+  assert.equal(clean.recent.length, 80);
+  assert.equal(clean.repeatMode, 'shuffle');
+  assert.equal(clean.volume, 1);
+  assert.equal(clean.muted, true);
+  assert.deepEqual(clean.searchHistory, ['晴天', '轻音乐']);
+});
+
+test('sanitizeLibrary drops a currentBvid that is not in the queue', () => {
+  const clean = sanitizeLibrary({ queue: [track(1)], currentBvid: bvid(2) });
+  assert.equal(clean.currentBvid, null);
+  assert.equal(sanitizeLibrary(null).repeatMode, 'list');
+  assert.deepEqual(sanitizeLibrary(undefined), emptyLibrary());
+});
+
+test('JsonStore round-trips data and tolerates corrupt or missing files', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bili-tune-store-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'nested', 'state.json');
+
+  const first = new JsonStore(file, { library: emptyLibrary(), other: { a: 1 } });
+  assert.deepEqual(first.get('other'), { a: 1 });
+  first.set('library', sanitizeLibrary({ volume: 0.3, queue: [track(1)], currentBvid: bvid(1) }));
+  first.save();
+
+  const second = new JsonStore(file, { library: emptyLibrary(), other: { a: 1 } });
+  assert.equal(second.get('library').volume, 0.3);
+  assert.equal(second.get('library').queue.length, 1);
+  assert.equal(second.get('other').a, 1);
+
+  fs.writeFileSync(file, 'not json', 'utf8');
+  const third = new JsonStore(file, { library: emptyLibrary() });
+  assert.equal(third.get('library').volume, 0.8);
+});

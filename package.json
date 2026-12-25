@@ -1,0 +1,27 @@
+{
+  "name": "bili-tune",
+  "productName": "BiliTune",
+  "version": "0.1.0",
+  "description": "把 B 站变成你的音乐库：内嵌真实浏览器、搜索并自动播放 Bilibili 音乐视频的 Electron 桌面播放器。",
+  "main": "src/main/main.js",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node scripts/start.js",
+    "start:no-sandbox": "BILITUNE_NO_SANDBOX=1 node scripts/start.js",
+    "dev": "node scripts/start.js",
+    "test": "node --test tests/*.test.js",
+    "test:live": "node tests/live-core-e2e.cjs && node tests/live-autonext.cjs",
+    "test:live:core": "node tests/live-core-e2e.cjs",
+    "test:live:autonext": "node tests/live-autonext.cjs",
+    "package": "node scripts/package.js"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "45.8.2",
+    "playwright-core": "1.66.1"
+  }
+}
