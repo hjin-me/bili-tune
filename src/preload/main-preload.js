@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld('biliTune', {
   resolveAccount: (mid) => call('accounts:resolve', mid),
   getLibrary: () => call('library:load'),
   saveLibrary: (library) => ipcRenderer.send('library:save', library),
+  exportPlaylist: (tracks) => call('playlist:export', tracks),
+  importPlaylist: () => call('playlist:import'),
   getAccount: () => call('account:get'),
   refreshAccount: () => call('account:refresh'),
   onAccount: (callback) => subscribe('account:changed', callback),

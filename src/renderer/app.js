@@ -186,6 +186,7 @@
     priorityAddError: '',
     priorityInputDraft: '',
     pendingPriorityPlayBvid: null,
+    playlistBusy: false,
   };
   const scrollPositions = {};
   const subscriptions = [];
@@ -1942,23 +1943,112 @@
     );
   }
 
+  async function exportFavoritesPlaylist() {
+    if (ui.playlistBusy) return;
+    if (!state.library.favorites.length) {
+      showToast('还没有可导出的收藏歌曲', { tone: 'info' });
+      return;
+    }
+    ui.playlistBusy = true;
+    try {
+      const result = await api.exportPlaylist(state.library.favorites);
+      if (!result || result.canceled) return;
+      showToast(`已导出 ${result.count} 首收藏歌曲`, {
+        tone: 'success',
+        duration: 3400,
+      });
+    } catch (error) {
+      showToast(error.message || '导出歌单失败，请稍后重试。', {
+        tone: 'error',
+        duration: 5000,
+      });
+    } finally {
+      ui.playlistBusy = false;
+    }
+  }
+
+  async function importFavoritesPlaylist() {
+    if (ui.playlistBusy) return;
+    ui.playlistBusy = true;
+    try {
+      const result = await api.importPlaylist();
+      if (!result || result.canceled) return;
+      if (result.error) {
+        showToast(result.error, { tone: 'error', duration: 5200 });
+        return;
+      }
+      const imported = Array.isArray(result.tracks) ? result.tracks : [];
+      const fileInvalid = Math.max(0, Number(result.invalidCount) || 0);
+      const fileDuplicates = Math.max(0, Number(result.duplicateCount) || 0);
+      const fileOverflow = Math.max(0, Number(result.overflowCount) || 0);
+      if (!imported.length) {
+        const skipped = fileInvalid + fileDuplicates + fileOverflow;
+        showToast(
+          skipped ? `歌单里没有可导入的歌曲（${skipped} 条被跳过）` : '歌单里没有歌曲',
+          { tone: 'info', duration: 4400 }
+        );
+        return;
+      }
+      const merged = core.mergePlaylistTracks(state.library.favorites, imported);
+      const skippedParts = [];
+      if (merged.duplicateCount) skippedParts.push(`${merged.duplicateCount} 首已收藏`);
+      if (merged.invalidCount + fileInvalid) {
+        skippedParts.push(`${merged.invalidCount + fileInvalid} 条无效`);
+      }
+      if (merged.overflowCount + fileOverflow) {
+        skippedParts.push(`${merged.overflowCount + fileOverflow} 首超出收藏上限`);
+      }
+      if (merged.added > 0) {
+        state.library.favorites = merged.favorites;
+        persistLibraryNow();
+        updateNav();
+        if (state.view === 'favorites') renderViewContent(els.musicView.scrollTop);
+        const skipped = skippedParts.length ? `，跳过 ${skippedParts.join('、')}` : '';
+        showToast(`已导入 ${merged.added} 首收藏${skipped}`, {
+          tone: 'success',
+          duration: 4800,
+        });
+      } else {
+        const detail = skippedParts.length ? skippedParts.join('、') : '没有可新增的歌曲';
+        showToast(`没有新增歌曲：${detail}`, { tone: 'info', duration: 4600 });
+      }
+    } catch (error) {
+      showToast(error.message || '导入歌单失败，请稍后重试。', {
+        tone: 'error',
+        duration: 5000,
+      });
+    } finally {
+      ui.playlistBusy = false;
+    }
+  }
+
   function renderFavoritesView() {
     const favorites = state.library.favorites;
     if (!favorites.length) {
       return emptyState({
         iconName: 'heart',
         title: '还没有收藏',
-        text: '播放一首喜欢的歌，点一下播放器旁或“正在播放”里的爱心，它就会留在“我的收藏”里。',
+        text: '播放一首喜欢的歌，点一下播放器旁或“正在播放”里的爱心，它就会留在“我的收藏”里。也可以导入朋友分享的 BiliTune 歌单。',
         actions: [
           h(
             'button',
-            { class: 'btn btn-primary', type: 'button', onClick: () => focusSearch() },
+            {
+              class: 'btn btn-primary',
+              type: 'button',
+              onClick: () => importFavoritesPlaylist(),
+            },
+            icon('upload', 16),
+            '导入歌单'
+          ),
+          h(
+            'button',
+            { class: 'btn btn-soft', type: 'button', onClick: () => focusSearch() },
             icon('search', 16),
             '去搜索音乐'
           ),
           h(
             'button',
-            { class: 'btn btn-soft', type: 'button', onClick: () => setView('browser') },
+            { class: 'btn btn-ghost', type: 'button', onClick: () => setView('browser') },
             icon('globe', 16),
             '打开 B 站浏览器'
           ),
@@ -1976,11 +2066,33 @@
           { class: 'page-head-copy' },
           h('p', { class: 'kicker', text: '我的收藏' }),
           h('h2', { text: '你舍不得划走的歌' }),
-          h('p', { text: `共 ${favorites.length} 首 · 收藏保存在本机` })
+          h('p', { text: `共 ${favorites.length} 首 · 收藏保存在本机 · 可导出歌单分享` })
         ),
         h(
           'div',
           { class: 'page-actions' },
+          h(
+            'button',
+            {
+              class: 'btn btn-soft',
+              type: 'button',
+              title: '导入 BiliTune 歌单并合并到收藏',
+              onClick: () => importFavoritesPlaylist(),
+            },
+            icon('upload', 15),
+            '导入歌单'
+          ),
+          h(
+            'button',
+            {
+              class: 'btn btn-soft',
+              type: 'button',
+              title: '把收藏导出为 JSON 歌单',
+              onClick: () => exportFavoritesPlaylist(),
+            },
+            icon('download', 15),
+            '导出歌单'
+          ),
           h(
             'button',
             { class: 'btn btn-primary', type: 'button', onClick: () => playAll(favorites) },

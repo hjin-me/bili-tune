@@ -8,11 +8,18 @@ const {
   screen,
   session,
   shell,
+  dialog,
 } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
 const { BiliApi } = require('./bili-api');
 const { BrowserController } = require('./browser');
 const { JsonStore, sanitizeLibrary } = require('./store');
+const {
+  PLAYLIST_MAX_FILE_BYTES,
+  createPlaylistDocument,
+  parsePlaylistDocument,
+} = require('../shared/player-core');
 
 if (process.env.BILITUNE_USER_DATA) {
   app.setPath('userData', path.resolve(process.env.BILITUNE_USER_DATA));
@@ -127,6 +134,58 @@ function registerIpc() {
   registerSafeHandle('accounts:resolve', async (event, mid) => service.getAccountCard(mid));
 
   registerSafeHandle('library:load', async () => library);
+
+  registerSafeHandle('playlist:export', async (event, tracks) => {
+    const document = createPlaylistDocument(tracks, '我的收藏');
+    if (!document.trackCount) {
+      throw new Error('收藏列表是空的，没有可导出的歌曲。');
+    }
+    let documentsPath;
+    try {
+      documentsPath = app.getPath('documents');
+    } catch {
+      documentsPath = app.getPath('home');
+    }
+    const options = {
+      title: '导出收藏歌单',
+      defaultPath: path.join(
+        documentsPath,
+        `BiliTune-我的收藏-${new Date().toISOString().slice(0, 10)}.json`
+      ),
+      filters: [{ name: 'BiliTune 歌单 (JSON)', extensions: ['json'] }],
+    };
+    const result = mainWindow
+      ? await dialog.showSaveDialog(mainWindow, options)
+      : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return { canceled: true };
+    let filePath = result.filePath;
+    if (!path.extname(filePath)) filePath += '.json';
+    await fs.promises.writeFile(filePath, JSON.stringify(document, null, 2) + '\n', 'utf8');
+    return { canceled: false, count: document.trackCount, filePath };
+  });
+
+  registerSafeHandle('playlist:import', async () => {
+    const options = {
+      title: '导入收藏歌单',
+      properties: ['openFile'],
+      filters: [{ name: 'BiliTune 歌单 (JSON)', extensions: ['json'] }],
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths || !result.filePaths[0]) {
+      return { canceled: true };
+    }
+    const filePath = result.filePaths[0];
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.isFile()) throw new Error('请选择一个歌单文件。');
+    if (stat.size > PLAYLIST_MAX_FILE_BYTES) {
+      throw new Error('歌单文件过大（超过 4 MB），无法导入。');
+    }
+    const text = await fs.promises.readFile(filePath, 'utf8');
+    const parsed = parsePlaylistDocument(text);
+    return { canceled: false, fileName: path.basename(filePath), ...parsed };
+  });
 
   ipcMain.on('library:save', (event, payload) => {
     if (!isTrustedSender(event)) return;

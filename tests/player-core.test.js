@@ -417,3 +417,88 @@ test('weighted ranking uses 4:3:3 globally and 9:1 for priority-account candidat
     'short-popular'
   );
 });
+
+function playlistTestTrack(index, overrides = {}) {
+  return {
+    bvid: 'BV' + index.toString(36).toUpperCase().padStart(10, '0'),
+    title: `测试歌曲 ${index}`,
+    author: '测试 UP 主',
+    cover: 'https://i0.hdslb.com/bfs/archive/test.jpg',
+    durationSeconds: 180 + index,
+    description: `第 ${index} 首测试歌曲`,
+    ...overrides,
+  };
+}
+
+test('createPlaylistDocument exports a versioned, deduplicated playlist', () => {
+  const first = playlistTestTrack(1);
+  const second = playlistTestTrack(2);
+  const doc = core.createPlaylistDocument(
+    [first, first, { bvid: 'invalid' }, second],
+    '我的收藏'
+  );
+  assert.equal(doc.format, core.PLAYLIST_FORMAT);
+  assert.equal(doc.version, core.PLAYLIST_VERSION);
+  assert.equal(doc.app, 'BiliTune');
+  assert.equal(doc.name, '我的收藏');
+  assert.equal(doc.trackCount, 2);
+  assert.deepEqual(doc.tracks.map((track) => track.bvid), [first.bvid, second.bvid]);
+  assert.ok(doc.exportedAt);
+
+  const parsed = core.parsePlaylistDocument(JSON.stringify(doc));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.name, '我的收藏');
+  assert.equal(parsed.tracks.length, 2);
+  assert.equal(parsed.invalidCount, 0);
+  assert.equal(parsed.duplicateCount, 0);
+});
+
+test('parsePlaylistDocument rejects non-playlist files and counts bad entries', () => {
+  const first = playlistTestTrack(3);
+  const second = playlistTestTrack(4);
+  assert.equal(core.parsePlaylistDocument('{broken').ok, false);
+  assert.equal(
+    core.parsePlaylistDocument(JSON.stringify({ format: 'other', tracks: [] })).ok,
+    false
+  );
+  assert.equal(core.parsePlaylistDocument(JSON.stringify({ tracks: 'nope' })).ok, false);
+
+  const plainArray = core.parsePlaylistDocument(
+    JSON.stringify([first, { bvid: 'bad' }, first, { bvid: second.bvid }])
+  );
+  assert.equal(plainArray.ok, true);
+  assert.deepEqual(
+    plainArray.tracks.map((track) => track.bvid),
+    [first.bvid, second.bvid]
+  );
+  assert.equal(plainArray.invalidCount, 1);
+  assert.equal(plainArray.duplicateCount, 1);
+  assert.equal(plainArray.tracks[1].title, `B 站视频 ${second.bvid}`);
+
+  const withBom = core.parsePlaylistDocument(
+    '\uFEFF' + JSON.stringify({ format: core.PLAYLIST_FORMAT, version: 1, tracks: [first] })
+  );
+  assert.equal(withBom.ok, true);
+  assert.equal(withBom.tracks.length, 1);
+});
+
+test('mergePlaylistTracks keeps existing favourites, deduplicates and respects the limit', () => {
+  const first = playlistTestTrack(5);
+  const second = playlistTestTrack(6);
+  const third = playlistTestTrack(7);
+  const merged = core.mergePlaylistTracks(
+    [first],
+    [first, { bvid: 'bad' }, second, third],
+    2
+  );
+  assert.deepEqual(
+    merged.favorites.map((track) => track.bvid),
+    [first.bvid, second.bvid]
+  );
+  assert.equal(merged.added, 1);
+  assert.equal(merged.duplicateCount, 1);
+  assert.equal(merged.invalidCount, 1);
+  assert.equal(merged.overflowCount, 1);
+  assert.equal(core.PLAYLIST_MAX_TRACKS, 500);
+  assert.equal(core.PLAYLIST_MAX_FILE_BYTES, 4 * 1024 * 1024);
+});
