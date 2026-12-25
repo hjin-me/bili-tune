@@ -8,7 +8,9 @@ const {
   uniqueTracks,
   REPEAT_MODES,
   PRIORITY_SEARCH_MODES,
-  normalizePriorityAccounts,
+  PRIORITY_DEFAULTS_VERSION,
+  builtInPriorityAccounts,
+  applyPriorityAccountDefaults,
 } = require('../shared/player-core');
 
 const DEFAULT_LIBRARY = Object.freeze({
@@ -20,8 +22,9 @@ const DEFAULT_LIBRARY = Object.freeze({
   volume: 0.8,
   muted: false,
   searchHistory: [],
-  priorityAccounts: [],
+  priorityAccounts: builtInPriorityAccounts(),
   prioritySearchMode: 'prefer',
+  priorityDefaultsVersion: PRIORITY_DEFAULTS_VERSION,
 });
 
 function emptyLibrary() {
@@ -39,10 +42,14 @@ function sanitizeLibrary(input) {
       ? source.currentBvid
       : null;
   const repeatMode = REPEAT_MODES.includes(source.repeatMode) ? source.repeatMode : 'list';
-  const priorityAccounts = normalizePriorityAccounts(source.priorityAccounts);
+  const priorityAccounts = applyPriorityAccountDefaults(
+    source.priorityAccounts,
+    source.priorityDefaultsVersion
+  );
   const prioritySearchMode = PRIORITY_SEARCH_MODES.includes(source.prioritySearchMode)
     ? source.prioritySearchMode
     : 'prefer';
+  const priorityDefaultsVersion = PRIORITY_DEFAULTS_VERSION;
   const rawVolume = Number(source.volume);
   const volume = Number.isFinite(rawVolume) ? clamp(rawVolume, 0, 1) : DEFAULT_LIBRARY.volume;
   const searchHistory = [];
@@ -64,6 +71,7 @@ function sanitizeLibrary(input) {
     searchHistory,
     priorityAccounts,
     prioritySearchMode,
+    priorityDefaultsVersion,
   };
 }
 

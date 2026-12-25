@@ -73,6 +73,7 @@ test('JsonStore round-trips data and tolerates corrupt or missing files', (t) =>
 test('sanitizeLibrary persists priority accounts and search mode safely', () => {
   const input = {
     prioritySearchMode: 'only',
+    priorityDefaultsVersion: 1,
     priorityAccounts: [
       {
         mid: '486906719',
@@ -97,5 +98,45 @@ test('sanitizeLibrary persists priority accounts and search mode safely', () => 
     enabled: true,
   });
   assert.equal(sanitizeLibrary({ prioritySearchMode: 'weird' }).prioritySearchMode, 'prefer');
-  assert.deepEqual(sanitizeLibrary({}).priorityAccounts, []);
+  assert.equal(clean.priorityDefaultsVersion, 1);
+});
+
+test('sanitizeLibrary seeds and migrates the five built-in priority accounts once', () => {
+  const fresh = sanitizeLibrary({});
+  assert.deepEqual(
+    fresh.priorityAccounts.map((account) => account.mid),
+    ['486906719', '669334488', '402585256', '37791459', '1074051227']
+  );
+  assert.ok(fresh.priorityAccounts.every((account) => account.enabled));
+  assert.equal(fresh.priorityDefaultsVersion, 1);
+
+  const legacy = sanitizeLibrary({
+    prioritySearchMode: 'only',
+    priorityAccounts: [{ mid: '486906719', name: '我的索尼备注', enabled: false }],
+  });
+  assert.equal(legacy.priorityAccounts.length, 5);
+  assert.equal(legacy.priorityAccounts[0].name, '我的索尼备注');
+  assert.equal(legacy.priorityAccounts[0].enabled, false);
+  assert.equal(legacy.priorityAccounts[1].mid, '669334488');
+  assert.equal(legacy.priorityAccounts[1].enabled, true);
+  assert.equal(legacy.prioritySearchMode, 'only');
+  assert.equal(legacy.priorityDefaultsVersion, 1);
+
+  // After the migration marker exists, an explicitly cleared list stays cleared.
+  const cleared = sanitizeLibrary({
+    priorityAccounts: [],
+    priorityDefaultsVersion: 1,
+  });
+  assert.deepEqual(cleared.priorityAccounts, []);
+  assert.equal(cleared.priorityDefaultsVersion, 1);
+
+  const custom = Array.from({ length: 5 }, (_, index) => ({
+    mid: String(300000000 + index),
+    name: `我关注的 ${index + 1}`,
+  }));
+  const full = sanitizeLibrary({ priorityAccounts: custom });
+  assert.deepEqual(
+    full.priorityAccounts.map((account) => account.name),
+    custom.map((account) => account.name)
+  );
 });

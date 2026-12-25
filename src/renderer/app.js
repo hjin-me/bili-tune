@@ -118,8 +118,9 @@
       volume: 0.8,
       muted: false,
       searchHistory: [],
-      priorityAccounts: [],
+      priorityAccounts: core.builtInPriorityAccounts(),
       prioritySearchMode: 'prefer',
+      priorityDefaultsVersion: core.PRIORITY_DEFAULTS_VERSION,
     },
     account: { loggedIn: false, checked: false },
     player: {
@@ -339,10 +340,14 @@
       volume,
       muted: Boolean(source.muted),
       searchHistory: history,
-      priorityAccounts: core.normalizePriorityAccounts(source.priorityAccounts),
+      priorityAccounts: core.applyPriorityAccountDefaults(
+        source.priorityAccounts,
+        source.priorityDefaultsVersion
+      ),
       prioritySearchMode: core.PRIORITY_SEARCH_MODES.includes(source.prioritySearchMode)
         ? source.prioritySearchMode
         : 'prefer',
+      priorityDefaultsVersion: core.PRIORITY_DEFAULTS_VERSION,
     };
   }
 
@@ -2152,6 +2157,7 @@
       avatar.appendChild(icon('user', 18));
     }
     const meta = [`UID ${account.mid}`];
+    if (core.isBuiltInPriorityAccount(account.mid)) meta.push('内置');
     if (account.fans) meta.push(`${core.formatCount(account.fans)} 粉丝`);
     if (account.archiveCount) meta.push(`${core.formatCount(account.archiveCount)} 投稿`);
     return h(

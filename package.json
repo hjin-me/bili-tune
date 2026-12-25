@@ -1,7 +1,7 @@
 {
   "name": "bili-tune",
   "productName": "BiliTune",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "把 B 站变成你的音乐库：内嵌真实浏览器、优先账号搜索、搜索并自动播放 Bilibili 音乐视频的 Electron 桌面播放器。",
   "main": "src/main/main.js",
   "private": true,

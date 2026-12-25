@@ -11,6 +11,53 @@
   const REPEAT_MODES = ['list', 'one', 'shuffle'];
   const PRIORITY_ACCOUNT_LIMIT = 5;
   const PRIORITY_SEARCH_MODES = ['prefer', 'only'];
+  const PRIORITY_DEFAULTS_VERSION = 1;
+
+  /** Public account metadata snapshot; these are seeded as enabled priority accounts. */
+  const BUILT_IN_PRIORITY_ACCOUNTS = Object.freeze(
+    [
+      {
+        mid: '486906719',
+        name: '索尼音乐中国',
+        face: 'https://i2.hdslb.com/bfs/face/6bc95d0670863d36bf9167a37b825c39ce258506.jpg',
+        fans: 970240,
+        archiveCount: 267838,
+        enabled: true,
+      },
+      {
+        mid: '669334488',
+        name: '环球音乐中国',
+        face: 'https://i0.hdslb.com/bfs/face/11ad74a0cf807b9896656ef9987e1b833aa11f8a.jpg',
+        fans: 459378,
+        archiveCount: 181370,
+        enabled: true,
+      },
+      {
+        mid: '402585256',
+        name: '华纳音乐国际',
+        face: 'https://i1.hdslb.com/bfs/face/00e0f45084c0c84b8e07247046d6daaa1a3f14a4.jpg',
+        fans: 362573,
+        archiveCount: 72533,
+        enabled: true,
+      },
+      {
+        mid: '37791459',
+        name: '太合音乐',
+        face: 'https://i0.hdslb.com/bfs/face/0bafd95207199f8b76505208c1bf65ac7e57db7e.jpg',
+        fans: 71289,
+        archiveCount: 8268,
+        enabled: true,
+      },
+      {
+        mid: '1074051227',
+        name: 'avex爱贝克思',
+        face: 'https://i2.hdslb.com/bfs/face/f68c094dae009503060beaacd417d9a902526d96.jpg',
+        fans: 32354,
+        archiveCount: 4360,
+        enabled: true,
+      },
+    ].map((account) => Object.freeze(account))
+  );
 
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
@@ -184,6 +231,31 @@
     return out;
   }
 
+  function builtInPriorityAccounts() {
+    return normalizePriorityAccounts(BUILT_IN_PRIORITY_ACCOUNTS);
+  }
+
+  function isBuiltInPriorityAccount(mid) {
+    const value = String(mid == null ? '' : mid);
+    return BUILT_IN_PRIORITY_ACCOUNTS.some((account) => account.mid === value);
+  }
+
+  /**
+   * One-time rollout of the built-in list. Existing accounts (and disabled states)
+   * win: missing built-ins are appended only while there is room under the cap.
+   */
+  function applyPriorityAccountDefaults(list, version) {
+    const accounts = normalizePriorityAccounts(list);
+    const applied = Number(version);
+    if (Number.isFinite(applied) && applied >= PRIORITY_DEFAULTS_VERSION) return accounts;
+    for (const builtIn of builtInPriorityAccounts()) {
+      if (accounts.length >= PRIORITY_ACCOUNT_LIMIT) break;
+      if (accounts.some((account) => account.mid === builtIn.mid)) continue;
+      accounts.push({ ...builtIn, enabled: true });
+    }
+    return accounts;
+  }
+
   /** Pull a BV id out of normal video URLs, including URL variants with a share query. */
   function extractBvid(value) {
     if (typeof value !== 'string' || !value) return null;
@@ -252,6 +324,8 @@
     REPEAT_MODES,
     PRIORITY_ACCOUNT_LIMIT,
     PRIORITY_SEARCH_MODES,
+    PRIORITY_DEFAULTS_VERSION,
+    BUILT_IN_PRIORITY_ACCOUNTS,
     clamp,
     cleanString,
     normalizeCover,
@@ -263,6 +337,9 @@
     parseSpaceAccountId,
     normalizePriorityAccount,
     normalizePriorityAccounts,
+    builtInPriorityAccounts,
+    isBuiltInPriorityAccount,
+    applyPriorityAccountDefaults,
     extractBvid,
     cycleRepeat,
     nextIndex,

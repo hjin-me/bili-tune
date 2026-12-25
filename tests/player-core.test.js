@@ -144,3 +144,75 @@ test('normalizePriorityAccounts keeps order, deduplicates, validates and caps at
   );
   assert.equal(core.normalizePriorityAccounts('not an array').length, 0);
 });
+
+test('built-in priority accounts are the five enabled music labels in order', () => {
+  const accounts = core.builtInPriorityAccounts();
+  assert.deepEqual(
+    accounts.map((account) => [account.mid, account.name, account.enabled]),
+    [
+      ['486906719', '索尼音乐中国', true],
+      ['669334488', '环球音乐中国', true],
+      ['402585256', '华纳音乐国际', true],
+      ['37791459', '太合音乐', true],
+      ['1074051227', 'avex爱贝克思', true],
+    ]
+  );
+  assert.equal(accounts.length, core.PRIORITY_ACCOUNT_LIMIT);
+  assert.ok(accounts.every((account) => /^https:\/\/.+\.hdslb\.com\//.test(account.face)));
+  assert.equal(core.PRIORITY_DEFAULTS_VERSION, 1);
+  assert.equal(core.isBuiltInPriorityAccount('486906719'), true);
+  assert.equal(core.isBuiltInPriorityAccount('123'), false);
+  accounts[0].name = '被修改的临时对象';
+  assert.equal(core.builtInPriorityAccounts()[0].name, '索尼音乐中国');
+});
+
+test('applyPriorityAccountDefaults appends missing built-ins once without replacing user choices', () => {
+  const migrated = core.applyPriorityAccountDefaults(
+    [{ mid: '486906719', name: '我的索尼备注', enabled: false }],
+    undefined
+  );
+  assert.deepEqual(
+    migrated.map((account) => account.mid),
+    ['486906719', '669334488', '402585256', '37791459', '1074051227']
+  );
+  assert.equal(migrated[0].name, '我的索尼备注');
+  assert.equal(migrated[0].enabled, false);
+  assert.equal(migrated[1].enabled, true);
+
+  // Once the default revision is stored, clearing the list is respected.
+  assert.deepEqual(
+    core.applyPriorityAccountDefaults([], core.PRIORITY_DEFAULTS_VERSION),
+    []
+  );
+  assert.deepEqual(
+    core
+      .applyPriorityAccountDefaults(migrated, core.PRIORITY_DEFAULTS_VERSION)
+      .map((account) => account.mid),
+    migrated.map((account) => account.mid)
+  );
+
+  // A full user list keeps all of its slots; built-ins never displace custom accounts.
+  const custom = Array.from({ length: 5 }, (_, index) => ({
+    mid: String(300000000 + index),
+    name: `我关注的 ${index + 1}`,
+  }));
+  const full = core.applyPriorityAccountDefaults(custom, undefined);
+  assert.deepEqual(
+    full.map((account) => account.mid),
+    custom.map((account) => account.mid)
+  );
+
+  // With room, missing built-ins are appended in their built-in order.
+  const mixed = core.applyPriorityAccountDefaults(
+    [
+      { mid: '300000000', name: '自选账号' },
+      { mid: '669334488', name: '我的环球备注' },
+    ],
+    undefined
+  );
+  assert.deepEqual(
+    mixed.map((account) => account.mid),
+    ['300000000', '669334488', '486906719', '402585256', '37791459']
+  );
+  assert.equal(mixed[1].name, '我的环球备注');
+});
