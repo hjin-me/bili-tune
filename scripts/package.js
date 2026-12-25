@@ -13,7 +13,9 @@ const { execFileSync } = require('node:child_process');
 const { packager } = require('@electron/packager');
 
 const root = path.resolve(__dirname, '..');
-const out = path.join(root, 'dist');
+const out = process.env.BILITUNE_PACKAGE_OUT
+  ? path.resolve(process.env.BILITUNE_PACKAGE_OUT)
+  : path.join(root, 'dist');
 
 function findCachedElectronZip(dir, expectedName, depth = 0) {
   if (depth > 3 || !fs.existsSync(dir)) return null;

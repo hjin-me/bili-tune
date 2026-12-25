@@ -9,6 +9,12 @@ const {
   cleanHtmlText,
   normalizeSearchItem,
   normalizeVideoPayload,
+  getWbiMixinKey,
+  signWbiParams,
+  createSpaceDmParams,
+  normalizeSpaceSearchPayload,
+  mapSpaceOrder,
+  matchesSpaceDuration,
 } = require('../src/main/bili-api');
 
 function jsonResponse(payload, status = 200) {
@@ -204,4 +210,290 @@ test('getAccount checks cookies, reads nav state, and degrades gracefully', asyn
   assert.equal(account.uname, '测试用户');
   assert.equal(account.level, 5);
   assert.equal(account.mid, 123);
+});
+
+const SPACE_PAYLOAD = {
+  code: 0,
+  message: 'OK',
+  data: {
+    page: { pn: 1, ps: 20, count: 4 },
+    list: {
+      vlist: [
+        {
+          bvid: 'BV1Y7LbztEQE',
+          title: '<em class="keyword">晴天</em> 蒋卓嘉',
+          author: '索尼音乐中国',
+          pic: '//i0.hdslb.com/bfs/archive/space-a.jpg',
+          length: '02:50',
+          play: 1457,
+          created: 1745390213,
+          description: '测试视频',
+        },
+        {
+          bvid: 'BV13N41157HQ',
+          title: '龚俊「明天晴空万里」',
+          pic: '//i0.hdslb.com/bfs/archive/space-b.jpg',
+          length: '03:43',
+          play: 130,
+          favorites: 12,
+          created: 1702011075,
+        },
+        { bvid: 'BV1Y7LbztEQE', title: '重复视频' },
+        { bvid: 'not-a-bvid', title: '无效视频' },
+      ],
+    },
+  },
+};
+
+test('WBI signing matches the known mixin fixture and strips forbidden characters', () => {
+  const mixinKey = getWbiMixinKey(
+    'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+    'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png'
+  );
+  assert.equal(mixinKey, 'ea1db124af3c7062474693fa704f4ff8');
+  const signed = signWbiParams(
+    { foo: 'bar', z: 'a b', junk: 'a!b(c)*' },
+    mixinKey,
+    1700000000
+  );
+  assert.equal(signed.wts, 1700000000);
+  assert.equal(signed.query, 'foo=bar&junk=abc&wts=1700000000&z=a%20b');
+  assert.equal(signed.w_rid, '62029a933add7288a9ea48261e027854');
+});
+
+test('space DM params are compact JSON and deterministic when random is fixed', () => {
+  const first = createSpaceDmParams(() => 0.5);
+  const second = createSpaceDmParams(() => 0.5);
+  assert.deepEqual(first, second);
+  assert.equal(first.dm_img_list, '[]');
+  assert.ok(first.dm_img_str.length > 8);
+  assert.ok(first.dm_cover_img_str.length > 8);
+  assert.equal(first.dm_img_inter.includes(' '), false);
+  const inter = JSON.parse(first.dm_img_inter);
+  assert.deepEqual(inter.ds, []);
+  assert.equal(inter.wh.length, 3);
+  assert.equal(inter.of.length, 3);
+});
+
+test('normalizeSpaceSearchPayload shapes upload rows and applies the duration filter', () => {
+  const parsed = normalizeSpaceSearchPayload(SPACE_PAYLOAD, {
+    fallbackAuthor: '索尼音乐中国',
+    duration: 'all',
+  });
+  assert.equal(parsed.total, 4);
+  assert.equal(parsed.page, 1);
+  assert.equal(parsed.pageSize, 20);
+  assert.equal(parsed.items.length, 2);
+  assert.equal(parsed.items[0].bvid, 'BV1Y7LbztEQE');
+  assert.equal(parsed.items[0].title, '晴天 蒋卓嘉');
+  assert.equal(parsed.items[0].author, '索尼音乐中国');
+  assert.equal(
+    parsed.items[0].cover,
+    'https://i0.hdslb.com/bfs/archive/space-a.jpg@672w_378h_1c.webp'
+  );
+  assert.equal(parsed.items[0].durationSeconds, 170);
+  assert.equal(parsed.items[0].viewCount, 1457);
+  assert.equal(parsed.items[0].favoriteCount, 0);
+  assert.equal(parsed.items[1].favoriteCount, 12);
+  assert.equal(
+    normalizeSpaceSearchPayload(SPACE_PAYLOAD, { duration: '2' }).items.length,
+    0
+  );
+});
+
+test('space sort mapping and duration buckets follow Bilibili options', () => {
+  assert.equal(mapSpaceOrder('click'), 'click');
+  assert.equal(mapSpaceOrder('pubdate'), 'pubdate');
+  assert.equal(mapSpaceOrder('stow'), 'stow');
+  assert.equal(mapSpaceOrder('totalrank'), 'pubdate');
+  assert.equal(matchesSpaceDuration(600, '1'), true);
+  assert.equal(matchesSpaceDuration(601, '1'), false);
+  assert.equal(matchesSpaceDuration(601, '2'), true);
+  assert.equal(matchesSpaceDuration(1800, '2'), true);
+  assert.equal(matchesSpaceDuration(1801, '3'), true);
+  assert.equal(matchesSpaceDuration(3601, '4'), true);
+  assert.equal(matchesSpaceDuration(0, '1'), false);
+  assert.equal(matchesSpaceDuration(999, 'all'), true);
+});
+
+function spaceApi(pageFetch, cookies = [{ name: 'SESSDATA' }]) {
+  const api = new BiliApi({
+    cookies: { get: async () => cookies },
+    fetch: async () => {
+      throw new Error('session.fetch should not be called for space search');
+    },
+  });
+  api._wbiCache = {
+    mixinKey: '0123456789abcdef0123456789abcdef',
+    expiresAt: Date.now() + 60000,
+  };
+  api.pageFetch = pageFetch;
+  return api;
+}
+
+test('searchPriorityAccounts signs requests, caches hits and returns Bilibili tracks', async () => {
+  const calls = [];
+  const api = spaceApi(async (url) => {
+    calls.push(url);
+    return { status: 200, text: JSON.stringify(SPACE_PAYLOAD) };
+  });
+  const params = {
+    keyword: '晴天',
+    accounts: [{ mid: '486906719', name: '索尼音乐中国' }],
+    order: 'click',
+    duration: 'all',
+    page: 1,
+    pageSize: 20,
+  };
+  const result = await api.searchPriorityAccounts(params);
+  assert.equal(calls.length, 1);
+  assert.equal(result.searched, 1);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.items.length, 2);
+  assert.equal(result.items[0].title, '晴天 蒋卓嘉');
+  assert.equal(result.items[0].url, 'https://www.bilibili.com/video/BV1Y7LbztEQE');
+
+  const url = new URL(calls[0]);
+  assert.equal(url.origin + url.pathname, 'https://api.bilibili.com/x/space/wbi/arc/search');
+  assert.equal(url.searchParams.get('mid'), '486906719');
+  assert.equal(url.searchParams.get('keyword'), '晴天');
+  assert.equal(url.searchParams.get('order'), 'click');
+  assert.equal(url.searchParams.get('ps'), '20');
+  assert.equal(url.searchParams.get('pn'), '1');
+  assert.equal(url.searchParams.get('order_avoided'), 'true');
+  assert.equal(url.searchParams.get('web_location'), '333.1387');
+  assert.equal(url.searchParams.get('w_rid').length, 32);
+  assert.match(url.searchParams.get('wts'), /^\d{10}$/);
+  assert.match(url.searchParams.get('x-bili-locale-json'), /c_locale/);
+  assert.match(url.searchParams.get('dm_img_inter'), /"wh"/);
+
+  await api.searchPriorityAccounts(params);
+  assert.equal(calls.length, 1, 'an identical priority search should hit the cache');
+});
+
+test('priority search reports login-required without network calls when logged out', async () => {
+  const calls = [];
+  const api = spaceApi(async (url) => {
+    calls.push(url);
+    return { status: 200, text: JSON.stringify(SPACE_PAYLOAD) };
+  }, []);
+  const result = await api.searchPriorityAccounts({
+    keyword: '晴天',
+    accounts: [
+      { mid: '486906719', name: '索尼音乐中国' },
+      { mid: '123456789', name: '另一个账号' },
+    ],
+  });
+  assert.equal(calls.length, 0);
+  assert.equal(result.items.length, 0);
+  assert.equal(result.searched, 0);
+  assert.equal(result.errors.length, 2);
+  assert.equal(result.errors[0].code, 'LOGIN_REQUIRED');
+});
+
+test('priority search preserves account order and deduplicates videos across accounts', async () => {
+  const calls = [];
+  const secondPayload = {
+    code: 0,
+    message: 'OK',
+    data: {
+      page: { pn: 1, ps: 20, count: 2 },
+      list: {
+        vlist: [
+          { bvid: 'BV1Y7LbztEQE', title: '重复的晴天视频', length: '02:50', play: 10 },
+          { bvid: 'BV1xx411c7mD', title: '来自第二个账号的视频', length: '04:00', play: 9 },
+        ],
+      },
+    },
+  };
+  const api = spaceApi(async (url) => {
+    calls.push(url);
+    return {
+      status: 200,
+      text: JSON.stringify(calls.length === 1 ? SPACE_PAYLOAD : secondPayload),
+    };
+  });
+  const result = await api.searchPriorityAccounts({
+    keyword: '晴天',
+    accounts: [
+      { mid: '486906719', name: '索尼音乐中国' },
+      { mid: '200000001', name: '第二个账号' },
+    ],
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(result.searched, 2);
+  assert.equal(result.errors.length, 0);
+  assert.deepEqual(
+    result.items.map((item) => item.bvid),
+    ['BV1Y7LbztEQE', 'BV13N41157HQ', 'BV1xx411c7mD']
+  );
+  assert.equal(result.items[2].author, '第二个账号');
+});
+
+test('a risk-control error stops further accounts but keeps earlier successes', async () => {
+  const calls = [];
+  const api = spaceApi(async (url) => {
+    calls.push(url);
+    if (calls.length === 1) return { status: 200, text: JSON.stringify(SPACE_PAYLOAD) };
+    if (calls.length === 2) {
+      return {
+        status: 200,
+        text: JSON.stringify({ code: -352, message: '风控校验失败', ttl: 1 }),
+      };
+    }
+    return { status: 200, text: JSON.stringify(SPACE_PAYLOAD) };
+  });
+  const result = await api.searchPriorityAccounts({
+    keyword: '晴天',
+    accounts: [
+      { mid: '486906719', name: '索尼音乐中国' },
+      { mid: '123456789', name: '可能触发风控的账号' },
+      { mid: '987654321', name: '还未查询的账号' },
+    ],
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(result.items.length, 2);
+  assert.equal(result.searched, 1);
+  assert.equal(result.errors.length, 1);
+  assert.equal(result.errors[0].code, 'LOGIN_REQUIRED');
+});
+
+test('a 412 response is surfaced as a priority rate limit error', async () => {
+  const api = spaceApi(async () => ({ status: 412, text: '<html>blocked</html>' }));
+  const result = await api.searchPriorityAccounts({
+    keyword: '晴天',
+    accounts: [{ mid: '486906719', name: '索尼音乐中国' }],
+  });
+  assert.equal(result.items.length, 0);
+  assert.equal(result.searched, 0);
+  assert.equal(result.errors[0].code, 'PRIORITY_RATE_LIMITED');
+});
+
+test('getAccountCard resolves a space account and validates its uid', async () => {
+  const session = fakeSession(() =>
+    jsonResponse({
+      code: 0,
+      data: {
+        card: {
+          mid: '486906719',
+          name: '索尼音乐中国',
+          face: '//i2.hdslb.com/bfs/face/avatar.jpg',
+          fans: 970171,
+        },
+        archive_count: 261671,
+      },
+    })
+  );
+  const api = new BiliApi(session);
+  const account = await api.getAccountCard('486906719');
+  assert.deepEqual(account, {
+    mid: '486906719',
+    name: '索尼音乐中国',
+    face: 'https://i2.hdslb.com/bfs/face/avatar.jpg',
+    fans: 970171,
+    archiveCount: 261671,
+    enabled: true,
+  });
+  assert.equal(session.calls.length, 1);
+  await assert.rejects(() => api.getAccountCard('abc'), (error) => error.code === 'BAD_MID');
 });

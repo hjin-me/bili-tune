@@ -2,7 +2,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { clamp, cleanString, uniqueTracks, REPEAT_MODES } = require('../shared/player-core');
+const {
+  clamp,
+  cleanString,
+  uniqueTracks,
+  REPEAT_MODES,
+  PRIORITY_SEARCH_MODES,
+  normalizePriorityAccounts,
+} = require('../shared/player-core');
 
 const DEFAULT_LIBRARY = Object.freeze({
   queue: [],
@@ -13,6 +20,8 @@ const DEFAULT_LIBRARY = Object.freeze({
   volume: 0.8,
   muted: false,
   searchHistory: [],
+  priorityAccounts: [],
+  prioritySearchMode: 'prefer',
 });
 
 function emptyLibrary() {
@@ -30,6 +39,10 @@ function sanitizeLibrary(input) {
       ? source.currentBvid
       : null;
   const repeatMode = REPEAT_MODES.includes(source.repeatMode) ? source.repeatMode : 'list';
+  const priorityAccounts = normalizePriorityAccounts(source.priorityAccounts);
+  const prioritySearchMode = PRIORITY_SEARCH_MODES.includes(source.prioritySearchMode)
+    ? source.prioritySearchMode
+    : 'prefer';
   const rawVolume = Number(source.volume);
   const volume = Number.isFinite(rawVolume) ? clamp(rawVolume, 0, 1) : DEFAULT_LIBRARY.volume;
   const searchHistory = [];
@@ -49,6 +62,8 @@ function sanitizeLibrary(input) {
     volume: Math.round(volume * 1000) / 1000,
     muted: Boolean(source.muted),
     searchHistory,
+    priorityAccounts,
+    prioritySearchMode,
   };
 }
 

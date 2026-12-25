@@ -9,6 +9,8 @@
   const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
   const COVER_HOSTS = ['hdslb.com', 'bilibili.com'];
   const REPEAT_MODES = ['list', 'one', 'shuffle'];
+  const PRIORITY_ACCOUNT_LIMIT = 5;
+  const PRIORITY_SEARCH_MODES = ['prefer', 'only'];
 
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
@@ -110,6 +112,78 @@
     return out;
   }
 
+  /**
+   * Accept any of the forms a user is likely to copy from Bilibili:
+   *   "486906719", "UID:486906719", "space.bilibili.com/486906719",
+   *   "https://space.bilibili.com/486906719/upload/video?spm_id_from=..."
+   */
+  function parseSpaceAccountId(value) {
+    if (typeof value !== 'string') return null;
+    const text = value.trim();
+    if (!text) return null;
+    if (/^[1-9]\d{0,19}$/.test(text)) return text;
+    const prefixed = text.match(/^(?:uid|mid)\s*[:：=]?\s*([1-9]\d{0,19})$/i);
+    if (prefixed) return prefixed[1];
+    try {
+      let candidate = text;
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) candidate = `https://${candidate}`;
+      const url = new URL(candidate);
+      const host = url.hostname.toLowerCase();
+      if (!(host === 'space.bilibili.com' || host.endsWith('.bilibili.com'))) return null;
+      if (host === 'space.bilibili.com') {
+        const ownSpace = url.pathname.match(/^\/([1-9]\d{0,19})(?:\/|$)/);
+        if (ownSpace) return ownSpace[1];
+      }
+      const newSpace = url.pathname.match(/\/space\/([1-9]\d{0,19})(?:\/|$)/i);
+      if (newSpace) return newSpace[1];
+      const fromQuery = url.searchParams.get('mid');
+      if (fromQuery && /^[1-9]\d{0,19}$/.test(fromQuery)) return fromQuery;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function normalizePriorityAccount(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawMid =
+      typeof raw.mid === 'number' || typeof raw.uid === 'number'
+        ? String(raw.mid !== undefined ? raw.mid : raw.uid)
+        : typeof raw.mid === 'string'
+          ? raw.mid.trim()
+          : typeof raw.uid === 'string'
+            ? raw.uid.trim()
+            : '';
+    if (!/^[1-9]\d{0,19}$/.test(rawMid)) return null;
+    const numeric = (value) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+    return {
+      mid: rawMid,
+      name: cleanString(raw.name || raw.uname, 60) || `UID ${rawMid}`,
+      face: normalizeCover(raw.face),
+      fans: numeric(raw.fans),
+      archiveCount: numeric(raw.archiveCount !== undefined ? raw.archiveCount : raw.archive_count),
+      enabled: raw.enabled !== false,
+    };
+  }
+
+  /** Keep user order, drop duplicates/invalid entries, and enforce the small search cap. */
+  function normalizePriorityAccounts(list) {
+    const out = [];
+    const seen = new Set();
+    if (!Array.isArray(list)) return out;
+    for (const raw of list) {
+      const account = normalizePriorityAccount(raw);
+      if (!account || seen.has(account.mid)) continue;
+      seen.add(account.mid);
+      out.push(account);
+      if (out.length >= PRIORITY_ACCOUNT_LIMIT) break;
+    }
+    return out;
+  }
+
   /** Pull a BV id out of normal video URLs, including URL variants with a share query. */
   function extractBvid(value) {
     if (typeof value !== 'string' || !value) return null;
@@ -176,6 +250,8 @@
   return {
     BVID_RE,
     REPEAT_MODES,
+    PRIORITY_ACCOUNT_LIMIT,
+    PRIORITY_SEARCH_MODES,
     clamp,
     cleanString,
     normalizeCover,
@@ -184,6 +260,9 @@
     formatCount,
     normalizeTrack,
     uniqueTracks,
+    parseSpaceAccountId,
+    normalizePriorityAccount,
+    normalizePriorityAccounts,
     extractBvid,
     cycleRepeat,
     nextIndex,

@@ -120,6 +120,11 @@ function registerIpc() {
     await browser.awaitHomeSettled(5000);
     return service.search(params);
   });
+  registerSafeHandle('search:priority', async (event, params) => {
+    await browser.awaitHomeSettled(3000);
+    return service.searchPriorityAccounts(params);
+  });
+  registerSafeHandle('accounts:resolve', async (event, mid) => service.getAccountCard(mid));
 
   registerSafeHandle('library:load', async () => library);
 
@@ -301,6 +306,7 @@ function createPlayerServices(win) {
     onBrowserState: (state) => sendToRenderer('browser:state', state),
     onAccount: (account) => sendToRenderer('account:changed', account),
   });
+  service.setPageFetch((url) => browser.pageFetch(url));
 
   const storeFile = path.join(app.getPath('userData'), 'bili-tune.json');
   store = new JsonStore(storeFile, { library: sanitizeLibrary(null) });

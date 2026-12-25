@@ -93,3 +93,54 @@ test('queue navigation follows list, single and shuffle modes', () => {
   assert.equal(core.cycleRepeat('shuffle'), 'list');
   assert.equal(core.cycleRepeat('unknown'), 'list');
 });
+
+test('parseSpaceAccountId accepts space URLs, pasted links, UIDs and rejects other URLs', () => {
+  assert.equal(core.parseSpaceAccountId('486906719'), '486906719');
+  assert.equal(core.parseSpaceAccountId(' UID：486906719 '), '486906719');
+  assert.equal(core.parseSpaceAccountId('uid=486906719'), '486906719');
+  assert.equal(core.parseSpaceAccountId('space.bilibili.com/486906719'), '486906719');
+  assert.equal(
+    core.parseSpaceAccountId('https://space.bilibili.com/486906719/upload/video?spm_id_from=333.1007'),
+    '486906719'
+  );
+  assert.equal(core.parseSpaceAccountId('https://www.bilibili.com/space/486906719'), '486906719');
+  assert.equal(core.parseSpaceAccountId('https://www.bilibili.com/video/BV1BZbSzZEGT'), null);
+  assert.equal(core.parseSpaceAccountId('https://example.com/486906719'), null);
+  assert.equal(core.parseSpaceAccountId('0'), null);
+  assert.equal(core.parseSpaceAccountId(''), null);
+});
+
+test('normalizePriorityAccounts keeps order, deduplicates, validates and caps at five', () => {
+  const first = core.normalizePriorityAccount({
+    mid: '486906719',
+    name: '  索尼音乐中国  ',
+    face: '//i2.hdslb.com/bfs/face/avatar.jpg',
+    fans: '970171',
+    archive_count: '261671',
+    enabled: false,
+  });
+  assert.deepEqual(first, {
+    mid: '486906719',
+    name: '索尼音乐中国',
+    face: 'https://i2.hdslb.com/bfs/face/avatar.jpg',
+    fans: 970171,
+    archiveCount: 261671,
+    enabled: false,
+  });
+  assert.equal(core.normalizePriorityAccount({ mid: 'abc' }), null);
+  assert.equal(core.normalizePriorityAccount({ mid: '123', name: '' }).name, 'UID 123');
+
+  const list = [];
+  for (let index = 0; index < 7; index += 1) {
+    list.push({ mid: String(1000000000 + index), name: `账号 ${index}` });
+  }
+  list.splice(2, 0, { mid: '1000000000', name: '重复账号' });
+  list.splice(1, 0, { mid: 'bad', name: '无效账号' });
+  const clean = core.normalizePriorityAccounts(list);
+  assert.equal(clean.length, core.PRIORITY_ACCOUNT_LIMIT);
+  assert.deepEqual(
+    clean.map((account) => account.name),
+    ['账号 0', '账号 1', '账号 2', '账号 3', '账号 4']
+  );
+  assert.equal(core.normalizePriorityAccounts('not an array').length, 0);
+});

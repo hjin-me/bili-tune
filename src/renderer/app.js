@@ -38,6 +38,7 @@
     navSearchCount: $('#navSearchCount'),
     navQueueCount: $('#navQueueCount'),
     navFavoriteCount: $('#navFavoriteCount'),
+    navPriorityCount: $('#navPriorityCount'),
     playerCover: $('#playerCover'),
     playerTitleBtn: $('#playerTitleBtn'),
     playerTitle: $('#playerTitle'),
@@ -66,6 +67,7 @@
     queue: { eyebrow: '播放队列', title: '播放队列' },
     recent: { eyebrow: '时间倒带', title: '最近播放' },
     favorites: { eyebrow: '我的收藏', title: '我的收藏' },
+    accounts: { eyebrow: '搜索设置', title: '优先账号' },
   };
 
   const MOODS = [
@@ -116,6 +118,8 @@
       volume: 0.8,
       muted: false,
       searchHistory: [],
+      priorityAccounts: [],
+      prioritySearchMode: 'prefer',
     },
     account: { loggedIn: false, checked: false },
     player: {
@@ -153,6 +157,13 @@
       loadingMore: false,
       error: null,
       hasSearched: false,
+      priorityItems: [],
+      priorityErrors: [],
+      prioritySearched: 0,
+      priorityRequested: 0,
+      priorityOnly: false,
+      globalError: null,
+      priorityVersion: 0,
     },
   };
 
@@ -167,6 +178,10 @@
     saveTimer: null,
     mounted: false,
     lastVolumeControlAt: 0,
+    priorityVersion: 0,
+    priorityAddBusy: false,
+    priorityAddError: '',
+    priorityInputDraft: '',
   };
   const scrollPositions = {};
   const subscriptions = [];
@@ -324,6 +339,10 @@
       volume,
       muted: Boolean(source.muted),
       searchHistory: history,
+      priorityAccounts: core.normalizePriorityAccounts(source.priorityAccounts),
+      prioritySearchMode: core.PRIORITY_SEARCH_MODES.includes(source.prioritySearchMode)
+        ? source.prioritySearchMode
+        : 'prefer',
     };
   }
 
@@ -334,6 +353,15 @@
       ui.saveTimer = null;
       api.saveLibrary(state.library);
     }, 160);
+  }
+
+  function persistLibraryNow() {
+    if (!api) return;
+    if (ui.saveTimer) {
+      clearTimeout(ui.saveTimer);
+      ui.saveTimer = null;
+    }
+    api.saveLibrary(state.library);
   }
 
   function getCurrentTrack() {
@@ -1040,6 +1068,9 @@
     const hasSearch = state.search.hasSearched && state.search.items.length > 0;
     els.navSearchCount.textContent = hasSearch ? String(state.search.items.length) : '';
     els.navSearchCount.hidden = !hasSearch;
+    const priorityCount = state.library.priorityAccounts.filter((account) => account.enabled).length;
+    els.navPriorityCount.textContent = String(priorityCount);
+    els.navPriorityCount.hidden = priorityCount === 0;
   }
 
   function updateHeader() {
@@ -1127,6 +1158,27 @@
     return root;
   }
 
+  function noticeBar({ iconName = 'alert-circle', text, actionLabel, onAction, tone = 'warn' }) {
+    return h(
+      'div',
+      { class: `notice-bar notice-${tone}`, role: 'status' },
+      icon(iconName, 16),
+      h('span', { class: 'notice-text', text }),
+      actionLabel
+        ? h('button', { class: 'notice-action', type: 'button', text: actionLabel, onClick: onAction })
+        : null
+    );
+  }
+
+  function resultSectionHeader({ iconName = 'star', title, subtitle }) {
+    return h(
+      'div',
+      { class: 'result-section-head' },
+      h('span', { class: 'result-section-title' }, icon(iconName, 15), h('strong', { text: title })),
+      subtitle ? h('span', { class: 'result-section-sub', text: subtitle }) : null
+    );
+  }
+
   function buildMiniTrack(track) {
     const clean = core.normalizeTrack(track);
     if (!clean) return null;
@@ -1157,23 +1209,27 @@
     );
   }
 
-  function buildStats(track) {
-    return h(
-      'div',
-      { class: 'track-stats' },
+  function buildStats(track, options = {}) {
+    const children = [
       h(
         'span',
         { class: 'track-stat' },
         icon('play', 11),
         core.formatCount(track.viewCount)
       ),
-      h(
-        'span',
-        { class: 'track-stat' },
-        icon('heart', 11),
-        core.formatCount(track.favoriteCount)
-      )
-    );
+    ];
+    // Space-search rows don't always carry a favourite count; don't show a fake zero.
+    if (!options.priority || track.favoriteCount > 0) {
+      children.push(
+        h(
+          'span',
+          { class: 'track-stat' },
+          icon('heart', 11),
+          core.formatCount(track.favoriteCount)
+        )
+      );
+    }
+    return h('div', { class: 'track-stats' }, children);
   }
 
   function buildTrackRow(trackInput, index, options = {}) {
@@ -1181,6 +1237,7 @@
     if (!track) return null;
     const mode = options.mode || 'search';
     const current = state.library.currentBvid === track.bvid;
+    const priorityResult = Boolean(options.priority);
     const cover = h('span', { class: 'track-cover' });
     fillCover(cover, track.cover, 20);
     const main = h(
@@ -1205,17 +1262,33 @@
         'span',
         { class: 'track-copy' },
         h('span', { class: 'track-title', text: track.title }),
-        h('span', { class: 'track-author' }, h('b', { text: track.author || 'B 站视频' }))
+        h(
+          'span',
+          { class: 'track-author' },
+          h('b', { text: track.author || 'B 站视频' }),
+          priorityResult
+            ? h(
+                'span',
+                { class: 'track-priority-tag', title: '来自优先账号' },
+                icon('star', 10),
+                '优先账号'
+              )
+            : null
+        )
       )
     );
     const row = h(
       'div',
       {
         class: `track-row${current ? ' is-current' : ''}`,
-        dataset: { bvid: track.bvid, rowMode: mode },
+        dataset: {
+          bvid: track.bvid,
+          rowMode: mode,
+          priority: priorityResult ? 'true' : 'false',
+        },
       },
       main,
-      buildStats(track),
+      buildStats(track, { priority: priorityResult }),
       h('span', {
         class: 'track-duration',
         dataset: { durationFor: track.bvid },
@@ -1913,6 +1986,527 @@
     );
   }
 
+  /* ----------------------------- Priority accounts -------------------------- */
+
+  function priorityAccountByMid(mid) {
+    return state.library.priorityAccounts.find((account) => account.mid === mid) || null;
+  }
+
+  function enabledPriorityAccounts() {
+    return state.library.priorityAccounts
+      .filter((account) => account.enabled)
+      .slice(0, core.PRIORITY_ACCOUNT_LIMIT);
+  }
+
+  function markPrioritySettingsChanged() {
+    ui.priorityVersion += 1;
+    persistLibraryNow();
+    updateNav();
+  }
+
+  function setPriorityFormMessage(errorNode, message) {
+    ui.priorityAddError = message || '';
+    if (errorNode) {
+      errorNode.textContent = ui.priorityAddError;
+      errorNode.hidden = !ui.priorityAddError;
+    }
+  }
+
+  async function addPriorityAccountFromInput(rawValue, refs) {
+    if (ui.priorityAddBusy) return;
+    const mid = core.parseSpaceAccountId(String(rawValue || ''));
+    if (!mid) {
+      setPriorityFormMessage(
+        refs.errorNode,
+        '请输入 B 站空间链接或数字 UID，例如 486906719。'
+      );
+      if (refs.input) refs.input.focus();
+      return;
+    }
+    if (priorityAccountByMid(mid)) {
+      setPriorityFormMessage(refs.errorNode, '这个账号已经在优先账号列表里了。');
+      return;
+    }
+    if (state.library.priorityAccounts.length >= core.PRIORITY_ACCOUNT_LIMIT) {
+      setPriorityFormMessage(
+        refs.errorNode,
+        `最多配置 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，请先移除一个。`
+      );
+      return;
+    }
+    ui.priorityAddBusy = true;
+    setPriorityFormMessage(refs.errorNode, '');
+    if (refs.button) {
+      refs.button.disabled = true;
+      refs.button.replaceChildren(icon('loader', 16, 'spin'), '添加中…');
+    }
+    try {
+      const account = await api.resolveAccount(mid);
+      const normalized = core.normalizePriorityAccount(account);
+      if (!normalized) throw new Error('没有读取到有效的账号信息。');
+      if (priorityAccountByMid(normalized.mid)) {
+        setPriorityFormMessage(refs.errorNode, '这个账号已经在优先账号列表里了。');
+        return;
+      }
+      if (state.library.priorityAccounts.length >= core.PRIORITY_ACCOUNT_LIMIT) {
+        setPriorityFormMessage(
+          refs.errorNode,
+          `最多配置 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，请先移除一个。`
+        );
+        return;
+      }
+      state.library.priorityAccounts = core.normalizePriorityAccounts([
+        ...state.library.priorityAccounts,
+        normalized,
+      ]);
+      ui.priorityInputDraft = '';
+      ui.priorityAddError = '';
+      markPrioritySettingsChanged();
+      showToast(`已添加优先账号：${normalized.name}`, { tone: 'success' });
+      if (state.view === 'accounts') {
+        // The form is about to be rebuilt; don't let the new button inherit the busy state.
+        ui.priorityAddBusy = false;
+        renderViewContent(els.musicView.scrollTop);
+      }
+    } catch (error) {
+      setPriorityFormMessage(
+        refs.errorNode,
+        error.message || '账号添加失败，请稍后重试。'
+      );
+    } finally {
+      ui.priorityAddBusy = false;
+      if (refs.button && refs.button.isConnected) {
+        refs.button.disabled = false;
+        refs.button.replaceChildren(icon('plus', 16), '添加账号');
+      }
+      if (refs.input && refs.input.isConnected) refs.input.focus();
+    }
+  }
+
+  function movePriorityAccount(index, direction) {
+    const list = state.library.priorityAccounts;
+    const target = index + direction;
+    if (target < 0 || target >= list.length) return;
+    const [account] = list.splice(index, 1);
+    list.splice(target, 0, account);
+    markPrioritySettingsChanged();
+    renderViewContent(els.musicView.scrollTop);
+  }
+
+  function togglePriorityAccount(mid) {
+    const account = priorityAccountByMid(mid);
+    if (!account) return;
+    account.enabled = !account.enabled;
+    markPrioritySettingsChanged();
+    renderViewContent(els.musicView.scrollTop);
+    showToast(`${account.enabled ? '已启用' : '已停用'}优先账号：${account.name}`, {
+      tone: 'info',
+    });
+  }
+
+  function removePriorityAccount(mid) {
+    const account = priorityAccountByMid(mid);
+    if (!account) return;
+    state.library.priorityAccounts = state.library.priorityAccounts.filter(
+      (item) => item.mid !== mid
+    );
+    ui.priorityAddError = '';
+    markPrioritySettingsChanged();
+    renderViewContent(els.musicView.scrollTop);
+    showToast(`已移除优先账号：${account.name}`, { tone: 'info' });
+  }
+
+  function setPrioritySearchMode(mode, options = {}) {
+    if (!core.PRIORITY_SEARCH_MODES.includes(mode)) return;
+    if (state.library.prioritySearchMode === mode) {
+      if (options.rerun) runSearch({ reset: true, remember: false });
+      return;
+    }
+    state.library.prioritySearchMode = mode;
+    markPrioritySettingsChanged();
+    if (state.view === 'accounts') renderViewContent(els.musicView.scrollTop);
+    if (options.rerun) runSearch({ reset: true, remember: false });
+    if (options.silent !== true) {
+      showToast(`搜索方式：${mode === 'only' ? '只看优先账号' : '优先展示'}`, {
+        tone: 'info',
+      });
+    }
+  }
+
+  function useGlobalSearchMode() {
+    setPrioritySearchMode('prefer', { rerun: true, silent: true });
+  }
+
+  function buildPriorityAccountRow(account, index, total) {
+    const avatar = h('span', { class: 'priority-avatar', 'aria-hidden': 'true' });
+    if (account.face) {
+      avatar.appendChild(
+        h('img', {
+          src: account.face,
+          alt: '',
+          draggable: 'false',
+          onError: () => avatar.replaceChildren(icon('user', 18)),
+        })
+      );
+    } else {
+      avatar.appendChild(icon('user', 18));
+    }
+    const meta = [`UID ${account.mid}`];
+    if (account.fans) meta.push(`${core.formatCount(account.fans)} 粉丝`);
+    if (account.archiveCount) meta.push(`${core.formatCount(account.archiveCount)} 投稿`);
+    return h(
+      'div',
+      {
+        class: `priority-account-row${account.enabled ? '' : ' is-disabled'}`,
+        dataset: { mid: account.mid, enabled: account.enabled ? 'true' : 'false' },
+      },
+      h('span', { class: 'priority-rank', text: String(index + 1).padStart(2, '0') }),
+      avatar,
+      h(
+        'div',
+        { class: 'priority-account-copy' },
+        h('strong', { text: account.name }),
+        h('span', { text: meta.join(' · ') })
+      ),
+      h(
+        'div',
+        { class: 'priority-account-controls' },
+        h(
+          'button',
+          {
+            class: 'priority-move-btn',
+            type: 'button',
+            title: '上移（更优先）',
+            'aria-label': `上移 ${account.name}`,
+            disabled: index === 0,
+            onClick: () => movePriorityAccount(index, -1),
+          },
+          icon('chevron-up', 16)
+        ),
+        h(
+          'button',
+          {
+            class: 'priority-move-btn',
+            type: 'button',
+            title: '下移',
+            'aria-label': `下移 ${account.name}`,
+            disabled: index === total - 1,
+            onClick: () => movePriorityAccount(index, 1),
+          },
+          icon('chevron-down', 16)
+        ),
+        h(
+          'button',
+          {
+            class: `priority-switch${account.enabled ? ' is-on' : ''}`,
+            type: 'button',
+            role: 'switch',
+            'aria-checked': account.enabled ? 'true' : 'false',
+            'aria-label': `${account.enabled ? '停用' : '启用'}优先账号 ${account.name}`,
+            title: account.enabled ? '已启用，点击停用' : '已停用，点击启用',
+            onClick: () => togglePriorityAccount(account.mid),
+          },
+          h('span', { class: 'priority-switch-knob' })
+        ),
+        h(
+          'button',
+          {
+            class: 'icon-btn priority-remove-btn',
+            type: 'button',
+            title: '移除账号',
+            'aria-label': `移除 ${account.name}`,
+            onClick: () => removePriorityAccount(account.mid),
+          },
+          icon('trash', 16)
+        )
+      )
+    );
+  }
+
+  function renderAccountsView() {
+    const accounts = state.library.priorityAccounts;
+    const enabledCount = accounts.filter((account) => account.enabled).length;
+    const mode = state.library.prioritySearchMode === 'only' ? 'only' : 'prefer';
+    const root = h('div', { class: 'accounts-view' });
+
+    root.appendChild(
+      h(
+        'div',
+        { class: 'page-head' },
+        h(
+          'div',
+          { class: 'page-head-copy' },
+          h('p', { class: 'kicker', text: '搜索设置' }),
+          h('h2', { text: '让熟悉的声音，先出现。' }),
+          h('p', {
+            text: '搜索歌曲时，先在你指定的 B 站账号里查找，再用全站结果补齐。越靠前的账号越优先。',
+          })
+        ),
+        h(
+          'div',
+          { class: 'page-actions' },
+          state.account.loggedIn
+            ? h(
+                'span',
+                { class: 'priority-status-pill is-ready', id: 'priorityLoginStatus' },
+                icon('check', 13),
+                'B 站已登录'
+              )
+            : h(
+                'span',
+                { class: 'priority-status-pill', id: 'priorityLoginStatus' },
+                icon('lock', 13),
+                '未登录 B 站'
+              )
+        )
+      )
+    );
+
+    if (!state.account.loggedIn) {
+      root.appendChild(
+        h(
+          'div',
+          { class: 'priority-login-banner', id: 'priorityLoginBanner' },
+          icon('lock', 18),
+          h(
+            'div',
+            { class: 'priority-login-copy' },
+            h('strong', { text: '账号内搜索需要登录 B 站' }),
+            h('span', {
+              text: '登录后，搜索会先查询下面启用的账号。未登录时，搜索仍会正常使用全站结果。',
+            })
+          ),
+          h(
+            'button',
+            {
+              class: 'btn btn-soft btn-sm',
+              type: 'button',
+              id: 'priorityLoginBtn',
+              onClick: () => openBrowserLogin(),
+            },
+            icon('login', 15),
+            '去登录 B 站'
+          )
+        )
+      );
+    }
+
+    const errorNode = h('p', {
+      class: 'priority-form-error',
+      id: 'priorityAddError',
+      role: 'alert',
+      hidden: !ui.priorityAddError,
+      text: ui.priorityAddError || '',
+    });
+    const addButton = h(
+      'button',
+      {
+        class: 'btn btn-primary priority-add-btn',
+        id: 'priorityAddBtn',
+        type: 'submit',
+        disabled: ui.priorityAddBusy,
+      },
+      icon(ui.priorityAddBusy ? 'loader' : 'plus', 16, ui.priorityAddBusy ? 'spin' : ''),
+      ui.priorityAddBusy ? '添加中…' : '添加账号'
+    );
+    const input = h('input', {
+      class: 'priority-input',
+      id: 'priorityInput',
+      type: 'text',
+      placeholder: '粘贴 B 站空间链接，或输入 UID（例如 486906719）',
+      maxlength: '300',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      'aria-label': 'B 站空间链接或 UID',
+    });
+    input.value = ui.priorityInputDraft || '';
+    input.addEventListener('input', () => {
+      ui.priorityInputDraft = input.value;
+      if (ui.priorityAddError) setPriorityFormMessage(errorNode, '');
+    });
+    const addForm = h(
+      'form',
+      {
+        class: 'priority-add-form',
+        id: 'priorityAddForm',
+        onSubmit: (event) => {
+          event.preventDefault();
+          addPriorityAccountFromInput(input.value, {
+            input,
+            button: addButton,
+            errorNode,
+          });
+        },
+      },
+      h(
+        'div',
+        { class: 'priority-add-row' },
+        h('span', { class: 'priority-input-icon' }, icon('link', 18)),
+        input,
+        addButton
+      ),
+      h(
+        'div',
+        { class: 'priority-add-hint' },
+        icon('sparkles', 13),
+        h('span', {
+          text: '快捷方式：在 B 站打开任意 UP 主主页，复制地址栏链接粘贴到这里；纯数字 UID 也可以，按回车即可添加。',
+        })
+      ),
+      errorNode
+    );
+    const addPanel = h(
+      'section',
+      { class: 'panel priority-add-panel' },
+      h(
+        'div',
+        { class: 'panel-head' },
+        h(
+          'div',
+          {},
+          h('h3', { text: '快捷添加' }),
+          h('p', {
+            text: `最多配置 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，按你的顺序查询`,
+          })
+        ),
+        h('span', {
+          class: 'priority-limit-pill',
+          text: `${accounts.length} / ${core.PRIORITY_ACCOUNT_LIMIT}`,
+        })
+      ),
+      addForm
+    );
+
+    const modeOptions = [
+      {
+        value: 'prefer',
+        iconName: 'star',
+        title: '优先展示',
+        description: '指定账号的匹配视频排在最前，全站结果继续补齐。',
+      },
+      {
+        value: 'only',
+        iconName: 'search',
+        title: '只看优先账号',
+        description: '只展示指定账号里的匹配视频；找不到时不会回退全站。',
+      },
+    ];
+    const modePanel = h(
+      'section',
+      { class: 'panel priority-mode-panel' },
+      h(
+        'div',
+        { class: 'panel-head' },
+        h(
+          'div',
+          {},
+          h('h3', { text: '搜索方式' }),
+          h('p', { text: '优先账号的结果怎样出现' })
+        )
+      ),
+      h(
+        'div',
+        {
+          class: 'priority-mode-options',
+          role: 'radiogroup',
+          'aria-label': '优先账号搜索方式',
+        },
+        modeOptions.map((option) => {
+          const active = mode === option.value;
+          return h(
+            'button',
+            {
+              class: `priority-mode-option${active ? ' is-on' : ''}`,
+              type: 'button',
+              role: 'radio',
+              'aria-checked': active ? 'true' : 'false',
+              dataset: { priorityMode: option.value },
+              onClick: () => setPrioritySearchMode(option.value),
+            },
+            h('span', { class: 'priority-mode-icon' }, icon(option.iconName, 18)),
+            h(
+              'span',
+              { class: 'priority-mode-copy' },
+              h('strong', { text: option.title }),
+              h('span', { text: option.description })
+            ),
+            h(
+              'span',
+              { class: 'priority-mode-check' },
+              active ? icon('check', 14) : null
+            )
+          );
+        })
+      ),
+      h('p', {
+        class: 'priority-mode-note',
+        text: '没有启用中的优先账号时，搜索仍按全站进行。',
+      })
+    );
+
+    root.appendChild(h('div', { class: 'priority-top-grid' }, addPanel, modePanel));
+
+    const listPanel = h(
+      'section',
+      { class: 'panel priority-list-panel' },
+      h(
+        'div',
+        { class: 'panel-head' },
+        h(
+          'div',
+          {},
+          h('h3', { text: '优先账号列表' }),
+          h('p', {
+            text: accounts.length
+              ? `已启用 ${enabledCount} 个 · 排在前面的账号结果更靠前`
+              : '还没有配置优先账号',
+          })
+        ),
+        accounts.length
+          ? h(
+              'span',
+              { class: 'priority-order-hint' },
+              icon('chevron-up', 13),
+              '用上下箭头调整优先顺序'
+            )
+          : null
+      ),
+      accounts.length
+        ? h(
+            'div',
+            { class: 'priority-account-list', id: 'priorityAccountList' },
+            accounts.map((account, index) =>
+              buildPriorityAccountRow(account, index, accounts.length)
+            )
+          )
+        : h(
+            'div',
+            { class: 'priority-empty', id: 'priorityEmpty' },
+            h('span', { class: 'priority-empty-icon' }, icon('star', 24)),
+            h(
+              'div',
+              {},
+              h('strong', { text: '把常听的官方账号放在这里' }),
+              h('p', {
+                text: '添加后，搜索会先在这些账号的投稿里查找，再把全站结果接在后面。',
+              })
+            )
+          )
+    );
+    root.appendChild(listPanel);
+    root.appendChild(
+      h(
+        'p',
+        { class: 'priority-footnote' },
+        icon('lock', 13),
+        h('span', {
+          text: '账号内搜索需要登录 B 站；每次搜索最多查询前 5 个已启用账号、每位最多展示前 20 条匹配，并缓存 5 分钟。',
+        })
+      )
+    );
+    return root;
+  }
+
   function selectControl(options, value, label, onChange) {
     const select = h(
       'select',
@@ -1921,6 +2515,103 @@
     );
     select.value = value;
     return h('span', { class: 'select-wrap' }, select, h('span', { class: 'select-chevron' }, icon('chevron-down', 15)));
+  }
+
+  function searchSummaryText() {
+    const search = state.search;
+    if (search.error && !search.items.length) return '这次搜索没有完成';
+    if (!search.items.length) {
+      return search.priorityOnly ? '优先账号内没有匹配的视频' : '没有找到匹配的视频';
+    }
+    const priorityCount = search.priorityItems.length;
+    if (search.priorityOnly) {
+      return `来自优先账号的 ${priorityCount} 条匹配视频 · 每位账号最多展示前 20 条`;
+    }
+    if (search.priorityRequested > 0) {
+      const globalPart =
+        search.globalError && search.page === 0
+          ? '全站结果待重试'
+          : `全站约 ${core.formatCount(search.total)} 条`;
+      return `优先账号命中 ${priorityCount} 条 · ${globalPart} · 已加载 ${search.items.length} 条`;
+    }
+    return `找到约 ${core.formatCount(search.total || search.items.length)} 条相关视频 · 已加载 ${search.items.length} 条`;
+  }
+
+  function searchFilterNote() {
+    const search = state.search;
+    if (search.loadingMore) return '正在加载下一页…';
+    if (search.priorityOnly) return '仅优先账号';
+    if (search.globalError && search.page === 0) return '全站结果待重试';
+    const pages = `第 ${Math.max(1, search.page)} / ${search.totalPages} 页`;
+    return search.priorityRequested > 0 ? `全站 · ${pages}` : pages;
+  }
+
+  function buildSearchNotices(options = {}) {
+    const search = state.search;
+    const notices = [];
+    if (
+      search.hasSearched &&
+      !search.loading &&
+      search.priorityVersion !== ui.priorityVersion
+    ) {
+      notices.push(
+        noticeBar({
+          iconName: 'sparkles',
+          tone: 'info',
+          text: '优先账号设置已更新，当前结果仍按旧设置显示。',
+          actionLabel: '用新设置重新搜索',
+          onAction: () => runSearch({ reset: true, remember: false }),
+        })
+      );
+    }
+    if (
+      !options.skipPriorityErrors &&
+      search.priorityRequested > 0 &&
+      search.priorityErrors.length > 0
+    ) {
+      const loginError = search.priorityErrors.some((error) => error.code === 'LOGIN_REQUIRED');
+      if (loginError) {
+        notices.push(
+          noticeBar({
+            iconName: 'lock',
+            tone: 'warn',
+            text: search.priorityOnly
+              ? '账号内搜索需要先登录 B 站。'
+              : '账号内搜索需要先登录 B 站，本次先为你展示全站结果。',
+            actionLabel: '去登录 B 站',
+            onAction: () => openBrowserLogin(),
+          })
+        );
+      } else {
+        const rateLimited = search.priorityErrors.some(
+          (error) =>
+            error.code === 'PRIORITY_RATE_LIMITED' || error.code === 'PRIORITY_UNAVAILABLE'
+        );
+        notices.push(
+          noticeBar({
+            iconName: 'alert-circle',
+            tone: 'warn',
+            text: rateLimited
+              ? '账号内搜索暂时受限，部分或全部优先账号未完成搜索。'
+              : `有 ${search.priorityErrors.length} 个优先账号搜索未完成，已展示其余结果。`,
+            actionLabel: '重新搜索',
+            onAction: () => runSearch({ reset: true, remember: false }),
+          })
+        );
+      }
+    }
+    if (search.globalError && search.items.length > 0) {
+      notices.push(
+        noticeBar({
+          iconName: 'alert-circle',
+          tone: 'warn',
+          text: '全站结果请求失败，当前仅展示优先账号的结果。',
+          actionLabel: '重试全站',
+          onAction: () => runSearch({ reset: true, remember: false }),
+        })
+      );
+    }
+    return notices;
   }
 
   function renderSearchView() {
@@ -1959,7 +2650,13 @@
           'div',
           { class: 'search-skeleton-head' },
           h('p', { class: 'kicker', text: '正在搜索' }),
-          h('h2', { text: `正在为“${search.query}”翻找 B 站…` }),
+          h('h2', {
+            text: search.priorityOnly
+              ? `正在优先账号里查找“${search.query}”…`
+              : search.priorityRequested > 0
+                ? `正在优先账号和 B 站中查找“${search.query}”…`
+                : `正在为“${search.query}”翻找 B 站…`,
+          }),
           h('span', {
             class: 'skeleton-block',
             style: { width: '38%', height: '11px', marginTop: '12px' },
@@ -1978,14 +2675,7 @@
         { class: 'page-head-copy' },
         h('p', { class: 'kicker', text: '搜索结果' }),
         h('h2', {}, '“', h('span', { class: 'search-query-mark', text: search.query }), '”'),
-        h('p', {
-          text:
-            search.error && !search.items.length
-              ? '这次搜索没有完成'
-              : search.items.length
-                ? `找到约 ${core.formatCount(search.total || search.items.length)} 条相关视频 · 已加载 ${search.items.length} 条`
-                : '没有找到匹配的视频',
-        })
+        h('p', { text: searchSummaryText() })
       ),
       search.items.length
         ? h(
@@ -2017,29 +2707,53 @@
     root.appendChild(head);
 
     if (search.error && !search.items.length) {
+      const errorActions = [
+        h(
+          'button',
+          {
+            class: 'btn btn-primary',
+            type: 'button',
+            onClick: () => runSearch({ reset: true, remember: false }),
+          },
+          icon('refresh', 15),
+          '重新搜索'
+        ),
+      ];
+      if (search.error.code === 'LOGIN_REQUIRED') {
+        errorActions.push(
+          h(
+            'button',
+            { class: 'btn btn-soft', type: 'button', onClick: () => openBrowserLogin() },
+            icon('login', 16),
+            '去登录 B 站'
+          )
+        );
+      }
+      if (search.priorityRequested > 0) {
+        errorActions.push(
+          h(
+            'button',
+            { class: 'btn btn-ghost', type: 'button', onClick: () => setView('accounts') },
+            icon('star', 15),
+            '管理优先账号'
+          )
+        );
+      } else if (search.error.code !== 'LOGIN_REQUIRED') {
+        errorActions.push(
+          h(
+            'button',
+            { class: 'btn btn-soft', type: 'button', onClick: () => setView('browser') },
+            icon('globe', 16),
+            '打开 B 站浏览器'
+          )
+        );
+      }
       root.appendChild(
         emptyState({
           iconName: 'alert-circle',
           title: '这次搜索没有成功',
           text: search.error.message || '可能是网络波动或 B 站暂时限制了请求，请稍后重试。',
-          actions: [
-            h(
-              'button',
-              {
-                class: 'btn btn-primary',
-                type: 'button',
-                onClick: () => runSearch({ reset: true, remember: false }),
-              },
-              icon('refresh', 15),
-              '重新搜索'
-            ),
-            h(
-              'button',
-              { class: 'btn btn-soft', type: 'button', onClick: () => setView('browser') },
-              icon('globe', 16),
-              '打开 B 站浏览器'
-            ),
-          ],
+          actions: errorActions,
         })
       );
       return root;
@@ -2060,12 +2774,84 @@
       }),
       h('span', {
         class: 'filter-note',
-        text: search.loadingMore ? '正在加载下一页…' : `第 ${Math.max(1, search.page)} / ${search.totalPages} 页`,
+        text: searchFilterNote(),
       })
     );
     root.appendChild(filterBar);
+    const skipPriorityNotice =
+      search.priorityOnly &&
+      !search.items.length &&
+      search.priorityErrors.length > 0;
+    for (const notice of buildSearchNotices({ skipPriorityErrors: skipPriorityNotice })) {
+      root.appendChild(notice);
+    }
 
     if (!search.items.length) {
+      if (search.priorityOnly) {
+        const loginError = search.priorityErrors.some(
+          (error) => error.code === 'LOGIN_REQUIRED'
+        );
+        const firstError = search.priorityErrors[0];
+        const actions = [];
+        if (loginError) {
+          actions.push(
+            h(
+              'button',
+              {
+                class: 'btn btn-primary',
+                type: 'button',
+                onClick: () => openBrowserLogin(),
+              },
+              icon('login', 16),
+              '去登录 B 站'
+            )
+          );
+        } else {
+          actions.push(
+            h(
+              'button',
+              {
+                class: 'btn btn-primary',
+                type: 'button',
+                onClick: () => runSearch({ reset: true, remember: false }),
+              },
+              icon('refresh', 15),
+              '重新搜索'
+            )
+          );
+        }
+        actions.push(
+          h(
+            'button',
+            { class: 'btn btn-soft', type: 'button', onClick: () => useGlobalSearchMode() },
+            icon('search', 15),
+            '改为全站优先'
+          ),
+          h(
+            'button',
+            { class: 'btn btn-ghost', type: 'button', onClick: () => setView('accounts') },
+            icon('star', 15),
+            '管理优先账号'
+          )
+        );
+        root.appendChild(
+          emptyState({
+            iconName: loginError ? 'lock' : firstError ? 'alert-circle' : 'star',
+            title: loginError
+              ? '优先账号搜索需要登录 B 站'
+              : firstError
+                ? '优先账号搜索未完成'
+                : '优先账号里没有匹配的视频',
+            text: loginError
+              ? '登录后，才能只在指定账号的投稿里搜索。'
+              : firstError
+                ? firstError.message || 'B 站暂时限制了账号内搜索，请稍后重试。'
+                : `已查询 ${search.prioritySearched} 个账号，没有找到与“${search.query}”匹配的视频。可以换个关键词，或改为全站搜索。`,
+            actions,
+          })
+        );
+        return root;
+      }
       const hasFilter = search.order !== 'totalrank' || search.duration !== 'all';
       const actions = [
         h(
@@ -2103,19 +2889,76 @@
       return root;
     }
 
-    root.appendChild(
-      h(
-        'div',
-        { class: 'track-list' },
-        search.items.map((track, index) => buildTrackRow(track, index, { mode: 'search' }))
-      )
-    );
+    const priorityItems = search.priorityItems;
+    const priorityIds = new Set(priorityItems.map((track) => track.bvid));
+    const globalItems = search.items.filter((track) => !priorityIds.has(track.bvid));
+    const priorityRequested = search.priorityRequested > 0;
+    let rowIndex = 0;
+    if (priorityItems.length) {
+      root.appendChild(
+        resultSectionHeader({
+          iconName: 'star',
+          title: '来自优先账号',
+          subtitle: `${priorityItems.length} 条 · 已查询 ${search.prioritySearched} 个账号`,
+        })
+      );
+      const list = h('div', { class: 'track-list priority-result-list' });
+      for (const track of priorityItems) {
+        const row = buildTrackRow(track, rowIndex, { mode: 'search', priority: true });
+        if (!row) continue;
+        list.appendChild(row);
+        rowIndex += 1;
+      }
+      root.appendChild(list);
+    }
+
+    if (!search.priorityOnly && globalItems.length) {
+      if (priorityRequested) {
+        if (priorityItems.length) {
+          root.appendChild(
+            resultSectionHeader({
+              iconName: 'globe',
+              title: '全站结果',
+              subtitle: `约 ${core.formatCount(search.total)} 条相关视频`,
+            })
+          );
+        } else if (!search.priorityErrors.length) {
+          root.appendChild(
+            h(
+              'div',
+              { class: 'priority-empty-note' },
+              icon('star', 14),
+              h('span', { text: '优先账号里没有匹配的视频，以下为全站结果。' })
+            )
+          );
+        }
+      }
+      const list = h('div', { class: 'track-list' });
+      for (const track of globalItems) {
+        const row = buildTrackRow(track, rowIndex, { mode: 'search' });
+        if (!row) continue;
+        list.appendChild(row);
+        rowIndex += 1;
+      }
+      root.appendChild(list);
+    }
     if (search.error) {
       root.appendChild(
         h('div', { class: 'inline-error' }, icon('alert-circle', 15), search.error.message || '加载更多失败')
       );
     }
-    if (search.page < search.totalPages) {
+    if (search.priorityOnly) {
+      root.appendChild(
+        h(
+          'div',
+          { class: 'load-more-wrap' },
+          h('span', {
+            class: 'filter-note',
+            text: '优先账号内搜索 · 每位账号展示前 20 条匹配',
+          })
+        )
+      );
+    } else if (search.page < search.totalPages) {
       root.appendChild(
         h(
           'div',
@@ -2129,7 +2972,13 @@
               onClick: () => loadMoreSearch(),
             },
             icon(search.loadingMore ? 'loader' : 'chevron-down', 16, search.loadingMore ? 'spin' : ''),
-            search.loadingMore ? '正在加载…' : '加载更多'
+            search.loadingMore
+              ? '正在加载…'
+              : search.globalError && search.page === 0
+                ? '重试全站结果'
+                : priorityRequested
+                  ? '加载更多全站结果'
+                  : '加载更多'
           )
         )
       );
@@ -2166,6 +3015,9 @@
         break;
       case 'favorites':
         content = renderFavoritesView();
+        break;
+      case 'accounts':
+        content = renderAccountsView();
         break;
       default:
         content = h('div');
@@ -2228,10 +3080,25 @@
       return;
     }
     if (!reset && (state.search.loading || state.search.loadingMore)) return;
+    if (!reset && state.search.priorityOnly) return;
+
+    const sequence = ++searchSequence;
+    const order = state.search.order;
+    const duration = state.search.duration;
 
     if (reset) {
+      const accounts = enabledPriorityAccounts();
+      const priorityOnly =
+        accounts.length > 0 && state.library.prioritySearchMode === 'only';
       state.search.query = query;
       state.search.items = [];
+      state.search.priorityItems = [];
+      state.search.priorityErrors = [];
+      state.search.prioritySearched = 0;
+      state.search.priorityRequested = accounts.length;
+      state.search.priorityOnly = priorityOnly;
+      state.search.priorityVersion = ui.priorityVersion;
+      state.search.globalError = null;
       state.search.page = 0;
       state.search.total = 0;
       state.search.totalPages = 1;
@@ -2245,62 +3112,147 @@
       renderViewContent(0);
       updateHeader();
       updateNav();
-    } else {
-      state.search.loadingMore = true;
-      state.search.error = null;
-      if (state.view === 'search') renderViewContent(els.musicView.scrollTop);
-    }
 
-    const sequence = ++searchSequence;
-    try {
-      const page = reset ? 1 : state.search.page + 1;
-      const result = await api.search({
-        keyword: query,
-        page,
-        order: state.search.order,
-        duration: state.search.duration,
+      const toClientError = (error) => ({
+        message: error && error.message ? error.message : '请求失败，请稍后重试。',
+        code: (error && error.code) || 'ERROR',
       });
+      const globalPromise = priorityOnly
+        ? Promise.resolve(null)
+        : api
+            .search({ keyword: query, page: 1, order, duration })
+            .then((data) => ({ ok: true, data }))
+            .catch((error) => ({ ok: false, error: toClientError(error) }));
+      const priorityPromise = accounts.length
+        ? api
+            .searchPriorityAccounts({
+              keyword: query,
+              accounts: accounts.map((account) => ({ mid: account.mid, name: account.name })),
+              order,
+              duration,
+              page: 1,
+              pageSize: 20,
+            })
+            .then((data) => ({ ok: true, data }))
+            .catch((error) => ({ ok: false, error: toClientError(error) }))
+        : Promise.resolve(null);
+      const [globalRes, priorityRes] = await Promise.all([globalPromise, priorityPromise]);
       if (sequence !== searchSequence) return;
-      if (reset) {
-        state.search.items = result.items || [];
-      } else {
-        const existing = new Set(state.search.items.map((track) => track.bvid));
-        for (const track of result.items || []) {
-          if (!existing.has(track.bvid)) {
-            state.search.items.push(track);
-            existing.add(track.bvid);
-          }
+
+      let priorityItems = [];
+      let priorityErrors = [];
+      let prioritySearched = 0;
+      if (priorityRes) {
+        if (priorityRes.ok) {
+          priorityItems = core.uniqueTracks(priorityRes.data && priorityRes.data.items);
+          priorityErrors = Array.isArray(priorityRes.data && priorityRes.data.errors)
+            ? priorityRes.data.errors
+            : [];
+          prioritySearched = Math.max(
+            0,
+            Number(priorityRes.data && priorityRes.data.searched) || 0
+          );
+        } else {
+          priorityErrors = accounts.map((account) => ({
+            mid: account.mid,
+            name: account.name,
+            code: priorityRes.error.code,
+            message: priorityRes.error.message,
+          }));
         }
       }
-      state.search.page = result.page || page;
-      state.search.total = result.total || state.search.items.length;
-      state.search.totalPages = result.totalPages || 1;
+      state.search.priorityItems = priorityItems;
+      state.search.priorityErrors = priorityErrors;
+      state.search.prioritySearched = prioritySearched;
+
+      let globalItems = [];
+      let globalError = null;
+      if (!priorityOnly && globalRes) {
+        if (globalRes.ok) {
+          const result = globalRes.data || {};
+          globalItems = core.uniqueTracks(result.items);
+          state.search.page = Math.max(1, Number(result.page) || 1);
+          state.search.total = Math.max(
+            0,
+            Number(result.total) || globalItems.length
+          );
+          state.search.totalPages = Math.max(1, Number(result.totalPages) || 1);
+          state.search.query = result.keyword || query;
+        } else {
+          globalError = {
+            message: globalRes.error.message || '全站搜索失败，请稍后重试。',
+            code: globalRes.error.code || 'SEARCH_ERROR',
+          };
+          state.search.page = 0;
+          state.search.total = 0;
+          state.search.totalPages = 1;
+        }
+      } else {
+        state.search.page = 0;
+        state.search.total = 0;
+        state.search.totalPages = 1;
+      }
+      const priorityIds = new Set(priorityItems.map((track) => track.bvid));
+      state.search.items = [
+        ...priorityItems,
+        ...globalItems.filter((track) => !priorityIds.has(track.bvid)),
+      ];
+      state.search.globalError = globalError;
       state.search.hasSearched = true;
       state.search.loading = false;
       state.search.loadingMore = false;
+      state.search.error =
+        !priorityOnly && globalError && state.search.items.length === 0
+          ? globalError
+          : null;
+      updateHeader();
+      updateNav();
+      if (state.view === 'search') renderViewContent(0);
+      return;
+    }
+
+    state.search.loadingMore = true;
+    state.search.error = null;
+    if (state.view === 'search') renderViewContent(els.musicView.scrollTop);
+    try {
+      const page = state.search.page + 1;
+      const result = await api.search({ keyword: query, page, order, duration });
+      if (sequence !== searchSequence) return;
+      const priorityIds = new Set(state.search.priorityItems.map((track) => track.bvid));
+      const existing = new Set(state.search.items.map((track) => track.bvid));
+      for (const track of core.uniqueTracks(result.items)) {
+        if (priorityIds.has(track.bvid) || existing.has(track.bvid)) continue;
+        state.search.items.push(track);
+        existing.add(track.bvid);
+      }
+      state.search.page = result.page || page;
+      state.search.total = Math.max(
+        state.search.total,
+        Number(result.total) || state.search.items.length
+      );
+      state.search.totalPages = result.totalPages || 1;
+      state.search.hasSearched = true;
+      state.search.loadingMore = false;
       state.search.error = null;
+      state.search.globalError = null;
       state.search.query = result.keyword || query;
       updateHeader();
       updateNav();
-      if (state.view === 'search') {
-        renderViewContent(reset ? 0 : els.musicView.scrollTop);
-      }
+      if (state.view === 'search') renderViewContent(els.musicView.scrollTop);
     } catch (error) {
       if (sequence !== searchSequence) return;
-      state.search.loading = false;
       state.search.loadingMore = false;
       state.search.error = {
-        message: error.message || '搜索失败，请稍后重试。',
+        message: error.message || '加载更多失败，请稍后重试。',
         code: error.code || 'SEARCH_ERROR',
       };
-      if (state.view === 'search') {
-        renderViewContent(reset ? 0 : els.musicView.scrollTop);
-      }
+      if (state.view === 'search') renderViewContent(els.musicView.scrollTop);
     }
   }
 
   function loadMoreSearch() {
     if (state.search.loading || state.search.loadingMore) return;
+    if (state.search.priorityOnly) return;
     runSearch({ reset: false, remember: false });
   }
 
@@ -2343,6 +3295,8 @@
       }
     }
     if (previous === 'browser' && view !== 'browser') {
+      api.refreshAccount().catch(() => {});
+    } else if (view === 'accounts') {
       api.refreshAccount().catch(() => {});
     }
     scheduleBrowserSync();
@@ -2479,10 +3433,20 @@
   function handleAccount(next) {
     const account = next && typeof next === 'object' ? next : { loggedIn: false };
     const wasLoggedIn = Boolean(state.account && state.account.loggedIn);
+    const wasChecked = Boolean(state.account && state.account.checked);
+    const previousUname = state.account && state.account.uname;
     state.account = account;
     updateAccountUI();
     if (!wasLoggedIn && account.loggedIn) {
       showToast(`B 站登录成功：${account.uname || '账号已连接'}`, { tone: 'success' });
+    }
+    if (
+      state.view === 'accounts' &&
+      (wasLoggedIn !== Boolean(account.loggedIn) ||
+        wasChecked !== Boolean(account.checked) ||
+        previousUname !== account.uname)
+    ) {
+      renderViewContent(els.musicView.scrollTop);
     }
   }
 

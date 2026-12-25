@@ -69,3 +69,33 @@ test('JsonStore round-trips data and tolerates corrupt or missing files', (t) =>
   const third = new JsonStore(file, { library: emptyLibrary() });
   assert.equal(third.get('library').volume, 0.8);
 });
+
+test('sanitizeLibrary persists priority accounts and search mode safely', () => {
+  const input = {
+    prioritySearchMode: 'only',
+    priorityAccounts: [
+      {
+        mid: '486906719',
+        name: ' 索尼音乐中国 ',
+        face: '//i2.hdslb.com/bfs/face/avatar.jpg',
+        fans: 970171,
+        archiveCount: 261671,
+      },
+      { mid: '486906719', name: '重复帐号' },
+      { mid: 'not-a-mid', name: '无效' },
+    ],
+  };
+  const clean = sanitizeLibrary(input);
+  assert.equal(clean.prioritySearchMode, 'only');
+  assert.equal(clean.priorityAccounts.length, 1);
+  assert.deepEqual(clean.priorityAccounts[0], {
+    mid: '486906719',
+    name: '索尼音乐中国',
+    face: 'https://i2.hdslb.com/bfs/face/avatar.jpg',
+    fans: 970171,
+    archiveCount: 261671,
+    enabled: true,
+  });
+  assert.equal(sanitizeLibrary({ prioritySearchMode: 'weird' }).prioritySearchMode, 'prefer');
+  assert.deepEqual(sanitizeLibrary({}).priorityAccounts, []);
+});

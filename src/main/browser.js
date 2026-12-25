@@ -437,6 +437,32 @@ class BrowserController {
     this.wc.stop();
   }
 
+  /**
+   * Run a same-session JSON fetch inside the embedded Bilibili page. The space-search
+   * endpoint is rejected by Electron's main-process fetch (ERR_BLOCKED_BY_CLIENT), but
+   * works from a real bilibili.com page origin with the user's normal cookies.
+   */
+  async pageFetch(url) {
+    if (this.destroyed) throw new Error('B 站页面已关闭。');
+    const waitUntil = Date.now() + 2500;
+    while (this.wc.isLoading() && Date.now() < waitUntil) await sleep(100);
+    if (!isBilibiliUrl(this.wc.getURL())) throw new Error('当前不在 B 站页面。');
+    const script = `(async () => {
+      try {
+        const response = await fetch(${JSON.stringify(url)}, {
+          credentials: 'include',
+          headers: { Accept: 'application/json, text/plain, */*' }
+        });
+        return { status: response.status, text: await response.text() };
+      } catch (error) {
+        return { error: String((error && error.message) || error) };
+      }
+    })()`;
+    const result = await withTimeout(this.wc.executeJavaScript(script, true), 20000, 'PAGE_FETCH_TIMEOUT');
+    if (!result || typeof result !== 'object') throw new Error('B 站页面没有返回数据。');
+    return result;
+  }
+
   async openExternalCurrent() {
     const url = this.wc.getURL();
     if (!isHttpUrl(url)) throw new Error('当前页面不是可打开的网页。');

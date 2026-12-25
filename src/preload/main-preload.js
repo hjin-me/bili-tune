@@ -37,6 +37,8 @@ function sendPlayerCommand(channel, ...args) {
 contextBridge.exposeInMainWorld('biliTune', {
   platform: process.platform,
   search: (params) => call('search:videos', params),
+  searchPriorityAccounts: (params) => call('search:priority', params),
+  resolveAccount: (mid) => call('accounts:resolve', mid),
   getLibrary: () => call('library:load'),
   saveLibrary: (library) => ipcRenderer.send('library:save', library),
   getAccount: () => call('account:get'),
