@@ -6,3 +6,6 @@ out/
 .DS_Store
 test-results/
 *.log
+
+# npm lockfiles may contain registry-specific URLs; keep them local.
+package-lock.json
