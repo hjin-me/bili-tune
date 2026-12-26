@@ -1,0 +1,187 @@
+# Push a tag that matches package.json (for example v0.5.0) to build every
+# platform and publish the archives in one GitHub Release. Running the
+# workflow manually only builds the Actions artifacts.
+name: Release builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: macOS-arm64
+            arch: arm64
+          - os: macos-15-intel
+            name: macOS-x64
+            arch: x64
+          - os: windows-latest
+            name: Windows-x64
+            arch: x64
+          - os: ubuntu-latest
+            name: Linux-x64
+            arch: x64
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify runner architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e "if (process.arch !== '${{ matrix.arch }}') { console.error('Expected ${{ matrix.arch }}, got ' + process.arch); process.exit(1); }"
+          node --version
+          npm --version
+
+      - name: Verify release tag matches package version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json v${version}." >&2
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Package application
+        run: npm run package
+
+      - name: Prepare release asset path
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          case "${RUNNER_OS}" in
+            macOS) asset="dist/BiliTune-macOS-${{ matrix.arch }}-${version}.zip" ;;
+            Windows) asset="dist/BiliTune-Windows-${{ matrix.arch }}-${version}.zip" ;;
+            Linux) asset="dist/BiliTune-Linux-${{ matrix.arch }}-${version}.tar.gz" ;;
+            *) echo "Unsupported runner OS: ${RUNNER_OS}" >&2; exit 1 ;;
+          esac
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "asset=${asset}" >> "$GITHUB_OUTPUT"
+          echo "artifact=BiliTune-${{ matrix.name }}-${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Archive macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="dist/BiliTune-macOS-${{ matrix.arch }}.zip"
+          test -f "$src"
+          cp "$src" "${{ steps.meta.outputs.asset }}"
+          unzip -tq "${{ steps.meta.outputs.asset }}" | tail -1
+          ls -lh "${{ steps.meta.outputs.asset }}"
+
+      - name: Archive Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $src = "dist/BiliTune-win32-${{ matrix.arch }}"
+          $asset = "${{ steps.meta.outputs.asset }}"
+          if (-not (Test-Path -LiteralPath $src)) { throw "Missing packaged app directory: $src" }
+          Compress-Archive -Path $src -DestinationPath $asset -CompressionLevel Optimal -Force
+          $item = Get-Item -LiteralPath $asset
+          if ($item.Length -lt 50MB) { throw "Windows archive looks too small: $($item.Length) bytes" }
+          Write-Host "Created $asset ($($item.Length) bytes)"
+
+      - name: Archive Linux app
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="dist/BiliTune-linux-${{ matrix.arch }}"
+          test -d "$src"
+          tar -czf "${{ steps.meta.outputs.asset }}" -C dist "BiliTune-linux-${{ matrix.arch }}"
+          tar -tzf "${{ steps.meta.outputs.asset }}" >/dev/null
+          ls -lh "${{ steps.meta.outputs.asset }}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact }}
+          path: ${{ steps.meta.outputs.asset }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json v${version}." >&2
+            exit 1
+          fi
+          test -f "release-assets/BiliTune-macOS-arm64-${version}.zip"
+          test -f "release-assets/BiliTune-macOS-x64-${version}.zip"
+          test -f "release-assets/BiliTune-Windows-x64-${version}.zip"
+          test -f "release-assets/BiliTune-Linux-x64-${version}.tar.gz"
+          ls -lh release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; replacing assets."
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "BiliTune ${TAG#v}" \
+              --generate-notes \
+              --latest \
+              --verify-tag
+          fi

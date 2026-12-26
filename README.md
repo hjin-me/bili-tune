@@ -229,7 +229,34 @@ BILITUNE_LIVE_AUTH_PROFILE="$HOME/Library/Application Support/BiliTune" npm run 
 npm run package
 ```
 
-输出在 `dist/BiliTune-<platform>-<arch>/BiliTune.app`，macOS 上同时会生成便于传输的 `dist/BiliTune-macOS-arm64.zip`。脚本会应用 `assets/icon.icns` 并做本地 ad-hoc 签名。它**不是公证发行版**；若要分享给其他 Mac，仍需 Apple Developer ID 签名和 notarization，并提供对应架构的构建。
+在当前机器上输出 `dist/BiliTune-<platform>-<arch>/`：macOS 是 `BiliTune.app`，Windows 是 `BiliTune.exe`，Linux 是 `BiliTune`。macOS 上同时会生成便于传输的 `dist/BiliTune-macOS-<arch>.zip`，并做本地 ad-hoc 签名。它**不是公证发行版**；若要更规范地分发给其他 Mac，仍需 Apple Developer ID 签名和 notarization。
+
+### 用 GitHub Actions 自动发布
+
+仓库里的 [`.github/workflows/release.yml`](.github/workflows/release.yml) 会在推送版本标签时，自动为 **macOS arm64、macOS x64、Windows x64、Linux x64** 构建便携包并发布一个 GitHub Release。
+
+推荐流程：
+
+1. 先把 `package.json` 的 `version` 改成新版本并提交（例如 `0.5.0`）。
+2. 推送与版本一致的 tag：
+
+   ```bash
+   git tag v0.5.0
+   git push origin v0.5.0
+   ```
+
+3. Actions 里的 “Release builds” 会自动运行：在每个平台执行 `npm test`、`npm run package`，再创建 Release 并附上四个压缩包。tag 和 `package.json` 版本不一致时工作流会失败，不会发布错误版本。
+   - 也可以在 Actions 页面手动 Run workflow 测试构建；手动运行只把构建结果上传为 Actions artifacts，不创建 Release（从 tag 运行除外）。
+
+Release 资产：
+
+- `BiliTune-macOS-arm64-<version>.zip`、`BiliTune-macOS-x64-<version>.zip`
+- `BiliTune-Windows-x64-<version>.zip`
+- `BiliTune-Linux-x64-<version>.tar.gz`
+
+这些是打包后的应用可移植压缩包，**不是 `.dmg` / `.exe` / `.AppImage` 原生安装器**。macOS 包只有 ad-hoc 签名、没有 Apple 公证，Windows/Linux 也没有代码签名；从网络下载后，系统可能会要求你在 Finder、文件属性或终端里手动允许运行。仓库未包含 Apple Developer ID 或 Windows 签名证书。
+
+工作流只运行不联网的单元测试，不运行依赖桌面和真实 B 站账号的 `npm run test:live`。发布使用 Actions 自带的 `GITHUB_TOKEN`（`contents: write`），不需要额外 secret。
 
 ## 说明
 
