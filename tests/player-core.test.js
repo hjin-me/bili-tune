@@ -110,7 +110,7 @@ test('parseSpaceAccountId accepts space URLs, pasted links, UIDs and rejects oth
   assert.equal(core.parseSpaceAccountId(''), null);
 });
 
-test('normalizePriorityAccounts keeps order, deduplicates, validates and caps at five', () => {
+test('normalizePriorityAccounts keeps order, deduplicates, validates, allows more than five and enables at most five', () => {
   const first = core.normalizePriorityAccount({
     mid: '486906719',
     name: '  索尼音乐中国  ',
@@ -137,12 +137,44 @@ test('normalizePriorityAccounts keeps order, deduplicates, validates and caps at
   list.splice(2, 0, { mid: '1000000000', name: '重复账号' });
   list.splice(1, 0, { mid: 'bad', name: '无效账号' });
   const clean = core.normalizePriorityAccounts(list);
-  assert.equal(clean.length, core.PRIORITY_ACCOUNT_LIMIT);
+  assert.equal(clean.length, 7);
   assert.deepEqual(
     clean.map((account) => account.name),
-    ['账号 0', '账号 1', '账号 2', '账号 3', '账号 4']
+    ['账号 0', '账号 1', '账号 2', '账号 3', '账号 4', '账号 5', '账号 6']
+  );
+  assert.equal(core.PRIORITY_ACCOUNT_LIMIT, 5);
+  assert.ok(core.PRIORITY_ACCOUNT_CONFIG_LIMIT > core.PRIORITY_ACCOUNT_LIMIT);
+  assert.deepEqual(
+    clean.map((account) => account.enabled),
+    [true, true, true, true, true, false, false]
   );
   assert.equal(core.normalizePriorityAccounts('not an array').length, 0);
+});
+
+test('normalizePriorityAccounts caps saved accounts at the configured limit and keeps only the first five enabled', () => {
+  const many = Array.from({ length: core.PRIORITY_ACCOUNT_CONFIG_LIMIT + 2 }, (_, index) => ({
+    mid: String(2000000000 + index),
+    name: `账号 ${index}`,
+  }));
+  const clean = core.normalizePriorityAccounts(many);
+  assert.equal(clean.length, core.PRIORITY_ACCOUNT_CONFIG_LIMIT);
+  assert.equal(clean.filter((account) => account.enabled).length, core.PRIORITY_ACCOUNT_LIMIT);
+  assert.ok(clean.slice(0, core.PRIORITY_ACCOUNT_LIMIT).every((account) => account.enabled));
+  assert.ok(clean.slice(core.PRIORITY_ACCOUNT_LIMIT).every((account) => !account.enabled));
+
+  const mixed = [
+    { mid: '3000000001', name: '停用 1', enabled: false },
+    { mid: '3000000002', name: '启用 1' },
+    { mid: '3000000003', name: '启用 2' },
+    { mid: '3000000004', name: '启用 3' },
+    { mid: '3000000005', name: '启用 4' },
+    { mid: '3000000006', name: '启用 5' },
+    { mid: '3000000007', name: '启用 6' },
+  ];
+  assert.deepEqual(
+    core.normalizePriorityAccounts(mixed).map((account) => account.enabled),
+    [false, true, true, true, true, true, false]
+  );
 });
 
 test('built-in priority accounts are the five disabled music labels in order', () => {
@@ -185,11 +217,11 @@ test('applyPriorityAccountDefaults rolls built-ins out disabled once and respect
   );
   assert.deepEqual(
     legacy.map((account) => account.mid),
-    ['486906719', '300000000', '669334488', '402585256', '37791459']
+    ['486906719', '300000000', '669334488', '402585256', '37791459', '1074051227']
   );
   assert.deepEqual(
     legacy.map((account) => account.enabled),
-    [false, true, false, false, false]
+    [false, true, false, false, false, false]
   );
   assert.equal(legacy[0].name, '我的索尼备注');
 
@@ -219,16 +251,19 @@ test('applyPriorityAccountDefaults rolls built-ins out disabled once and respect
     fresh.map((account) => account.mid)
   );
 
-  // A full user list keeps all of its slots; built-ins never displace custom accounts.
+  // Custom accounts keep their slots; built-ins append disabled while the configured cap allows.
   const custom = Array.from({ length: 5 }, (_, index) => ({
     mid: String(300000000 + index),
     name: `我关注的 ${index + 1}`,
   }));
   const full = core.applyPriorityAccountDefaults(custom, undefined);
   assert.deepEqual(
-    full.map((account) => account.mid),
+    full.slice(0, 5).map((account) => account.mid),
     custom.map((account) => account.mid)
   );
+  assert.equal(full.length, 10);
+  assert.ok(full.slice(0, 5).every((account) => account.enabled));
+  assert.ok(full.slice(5).every((account) => !account.enabled));
 });
 
 test('relevance scoring puts exact and phrase matches ahead of fuzzy matches', () => {

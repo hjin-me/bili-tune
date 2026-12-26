@@ -1544,7 +1544,7 @@
     const hasSearch = state.search.hasSearched && state.search.items.length > 0;
     els.navSearchCount.textContent = hasSearch ? String(state.search.items.length) : '';
     els.navSearchCount.hidden = !hasSearch;
-    const priorityCount = state.library.priorityAccounts.filter((account) => account.enabled).length;
+    const priorityCount = priorityEnabledCount();
     els.navPriorityCount.textContent = String(priorityCount);
     els.navPriorityCount.hidden = priorityCount === 0;
   }
@@ -3234,6 +3234,10 @@
     return state.library.priorityAccounts.find((account) => account.mid === mid) || null;
   }
 
+  function priorityEnabledCount() {
+    return state.library.priorityAccounts.filter((account) => account.enabled).length;
+  }
+
   function enabledPriorityAccounts() {
     return state.library.priorityAccounts
       .filter((account) => account.enabled)
@@ -3346,10 +3350,10 @@
       setPriorityFormMessage(refs.errorNode, '这个账号已经在优先账号列表里了。');
       return;
     }
-    if (state.library.priorityAccounts.length >= core.PRIORITY_ACCOUNT_LIMIT) {
+    if (state.library.priorityAccounts.length >= core.PRIORITY_ACCOUNT_CONFIG_LIMIT) {
       setPriorityFormMessage(
         refs.errorNode,
-        `最多配置 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，请先移除一个。`
+        `最多配置 ${core.PRIORITY_ACCOUNT_CONFIG_LIMIT} 个优先账号，请先移除一个。`
       );
       return;
     }
@@ -3367,13 +3371,16 @@
         setPriorityFormMessage(refs.errorNode, '这个账号已经在优先账号列表里了。');
         return;
       }
-      if (state.library.priorityAccounts.length >= core.PRIORITY_ACCOUNT_LIMIT) {
+      if (state.library.priorityAccounts.length >= core.PRIORITY_ACCOUNT_CONFIG_LIMIT) {
         setPriorityFormMessage(
           refs.errorNode,
-          `最多配置 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，请先移除一个。`
+          `最多配置 ${core.PRIORITY_ACCOUNT_CONFIG_LIMIT} 个优先账号，请先移除一个。`
         );
         return;
       }
+      // Adding an account should enable it when there is room; otherwise save it
+      // disabled so the user can choose which enabled account to replace.
+      normalized.enabled = priorityEnabledCount() < core.PRIORITY_ACCOUNT_LIMIT;
       state.library.priorityAccounts = core.normalizePriorityAccounts([
         ...state.library.priorityAccounts,
         normalized,
@@ -3381,7 +3388,12 @@
       ui.priorityInputDraft = '';
       ui.priorityAddError = '';
       markPrioritySettingsChanged();
-      showToast(`已添加优先账号：${normalized.name}`, { tone: 'success' });
+      showToast(
+        normalized.enabled
+          ? `已添加并启用优先账号：${normalized.name}`
+          : `已添加优先账号：${normalized.name}（已停用，同时最多启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个）`,
+        { tone: 'success' }
+      );
       if (state.view === 'accounts') {
         // The form is about to be rebuilt; don't let the new button inherit the busy state.
         ui.priorityAddBusy = false;
@@ -3415,6 +3427,13 @@
   function togglePriorityAccount(mid) {
     const account = priorityAccountByMid(mid);
     if (!account) return;
+    if (!account.enabled && priorityEnabledCount() >= core.PRIORITY_ACCOUNT_LIMIT) {
+      showToast(
+        `最多同时启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，请先停用其中一个。`,
+        { tone: 'info' }
+      );
+      return;
+    }
     account.enabled = !account.enabled;
     markPrioritySettingsChanged();
     renderViewContent(els.musicView.scrollTop);
@@ -3456,7 +3475,7 @@
     setPrioritySearchMode('prefer', { rerun: true, silent: true });
   }
 
-  function buildPriorityAccountRow(account, index, total) {
+  function buildPriorityAccountRow(account, index, total, enabledLimitReached) {
     const avatar = h('span', { class: 'priority-avatar', 'aria-hidden': 'true' });
     if (account.face) {
       avatar.appendChild(
@@ -3477,6 +3496,7 @@
     const usage = priorityUsageFor(account.mid);
     const showUsage = usage.searches > 0 || usage.plays > 0;
     const underused = core.isPriorityAccountUnderused(account, state.library.priorityStats);
+    const enableBlocked = !account.enabled && enabledLimitReached;
     return h(
       'div',
       {
@@ -3557,7 +3577,11 @@
             role: 'switch',
             'aria-checked': account.enabled ? 'true' : 'false',
             'aria-label': `${account.enabled ? '停用' : '启用'}优先账号 ${account.name}`,
-            title: account.enabled ? '已启用，点击停用' : '已停用，点击启用',
+            title: account.enabled
+              ? '已启用，点击停用'
+              : enableBlocked
+                ? `最多同时启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个，请先停用其他账号`
+                : '已停用，点击启用',
             onClick: () => togglePriorityAccount(account.mid),
           },
           h('span', { class: 'priority-switch-knob' })
@@ -3580,6 +3604,7 @@
   function renderAccountsView() {
     const accounts = state.library.priorityAccounts;
     const enabledCount = accounts.filter((account) => account.enabled).length;
+    const enabledLimitReached = enabledCount >= core.PRIORITY_ACCOUNT_LIMIT;
     const mode = state.library.prioritySearchMode === 'only' ? 'only' : 'prefer';
     const root = h('div', { class: 'accounts-view' });
 
@@ -3720,12 +3745,12 @@
           {},
           h('h3', { text: '快捷添加' }),
           h('p', {
-            text: `最多配置 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，按你的顺序查询`,
+            text: `最多配置 ${core.PRIORITY_ACCOUNT_CONFIG_LIMIT} 个优先账号，同时最多启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个，按你的顺序查询`,
           })
         ),
         h('span', {
           class: 'priority-limit-pill',
-          text: `${accounts.length} / ${core.PRIORITY_ACCOUNT_LIMIT}`,
+          text: `已启用 ${enabledCount} / ${core.PRIORITY_ACCOUNT_LIMIT}`,
         })
       ),
       addForm
@@ -3816,9 +3841,9 @@
             h('h3', { text: '优先账号列表' }),
             h('p', {
               text: accounts.length
-                ? `已启用 ${enabledCount} 个 · 优先结果按综合权重取前 5 条`
+                ? `已配置 ${accounts.length} 个 · 已启用 ${enabledCount} / ${core.PRIORITY_ACCOUNT_LIMIT} 个${enabledLimitReached ? '（已达上限）' : ''} · 优先结果按综合权重取前 5 条`
                 : '还没有配置优先账号',
-          })
+            })
         ),
         accounts.length
           ? h(
@@ -3834,7 +3859,7 @@
             'div',
             { class: 'priority-account-list', id: 'priorityAccountList' },
             accounts.map((account, index) =>
-              buildPriorityAccountRow(account, index, accounts.length)
+              buildPriorityAccountRow(account, index, accounts.length, enabledLimitReached)
             )
           )
         : h(
@@ -3858,7 +3883,7 @@
         { class: 'priority-footnote' },
         icon('lock', 13),
         h('span', {
-          text: '账号内搜索需要登录 B 站；每次搜索最多查询前 5 个已启用账号，优先结果最多展示 5 条，并缓存 5 分钟。使用统计仅保存在本机。',
+          text: `账号内搜索需要登录 B 站；同时最多启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个账号，优先结果最多展示 ${core.PRIORITY_DISPLAY_LIMIT} 条，并缓存 5 分钟。使用统计仅保存在本机。`,
         })
       )
     );

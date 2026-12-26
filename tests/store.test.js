@@ -138,15 +138,15 @@ test('sanitizeLibrary seeds disabled built-ins and turns legacy built-ins off on
       { mid: '300000000', name: '自选账号', enabled: true },
     ],
   });
-  assert.equal(legacy.priorityAccounts.length, 5);
+  assert.equal(legacy.priorityAccounts.length, 6);
   assert.equal(legacy.priorityAccounts[0].name, '我的索尼备注');
   assert.deepEqual(
     legacy.priorityAccounts.map((account) => account.mid),
-    ['486906719', '300000000', '669334488', '402585256', '37791459']
+    ['486906719', '300000000', '669334488', '402585256', '37791459', '1074051227']
   );
   assert.deepEqual(
     legacy.priorityAccounts.map((account) => account.enabled),
-    [false, true, false, false, false]
+    [false, true, false, false, false, false]
   );
   assert.equal(legacy.prioritySearchMode, 'only');
   assert.equal(legacy.priorityDefaultsVersion, 2);
@@ -180,7 +180,42 @@ test('sanitizeLibrary seeds disabled built-ins and turns legacy built-ins off on
   }));
   const full = sanitizeLibrary({ priorityAccounts: custom });
   assert.deepEqual(
-    full.priorityAccounts.map((account) => account.name),
+    full.priorityAccounts.slice(0, 5).map((account) => account.name),
     custom.map((account) => account.name)
+  );
+  assert.equal(full.priorityAccounts.length, 10);
+  assert.ok(full.priorityAccounts.slice(0, 5).every((account) => account.enabled));
+  assert.ok(full.priorityAccounts.slice(5).every((account) => !account.enabled));
+});
+
+test('sanitizeLibrary keeps more than five configured priority accounts but only enables five', () => {
+  const custom = Array.from({ length: 7 }, (_, index) => ({
+    mid: String(500000000 + index),
+    name: `优先账号 ${index + 1}`,
+    enabled: true,
+  }));
+  const clean = sanitizeLibrary({
+    priorityAccounts: custom,
+    priorityDefaultsVersion: 2,
+  });
+  assert.equal(clean.priorityAccounts.length, 7);
+  assert.deepEqual(
+    clean.priorityAccounts.map((account) => account.enabled),
+    [true, true, true, true, true, false, false]
+  );
+
+  const many = Array.from({ length: 60 }, (_, index) => ({
+    mid: String(600000000 + index),
+    name: `账号 ${index + 1}`,
+    enabled: index < 7,
+  }));
+  const capped = sanitizeLibrary({
+    priorityAccounts: many,
+    priorityDefaultsVersion: 2,
+  });
+  assert.equal(capped.priorityAccounts.length, 50);
+  assert.equal(
+    capped.priorityAccounts.filter((account) => account.enabled).length,
+    5
   );
 });

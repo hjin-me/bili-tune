@@ -9,7 +9,10 @@
   const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
   const COVER_HOSTS = ['hdslb.com', 'bilibili.com'];
   const REPEAT_MODES = ['list', 'one', 'shuffle'];
+  /** Maximum number of priority accounts that may be enabled and queried at once. */
   const PRIORITY_ACCOUNT_LIMIT = 5;
+  /** Maximum number of priority accounts that may be saved, enabled or disabled. */
+  const PRIORITY_ACCOUNT_CONFIG_LIMIT = 50;
   const PRIORITY_SEARCH_MODES = ['prefer', 'only'];
   const PRIORITY_DEFAULTS_VERSION = 2;
   const PRIORITY_DISPLAY_LIMIT = 5;
@@ -513,17 +516,26 @@
     };
   }
 
-  /** Keep user order, drop duplicates/invalid entries, and enforce the small search cap. */
+  /**
+   * Keep user order, drop duplicates/invalid entries, allow a larger saved list,
+   * and enforce the per-search enable cap. If incoming state has too many enabled
+   * accounts, the first five in user order stay enabled and the rest become disabled.
+   */
   function normalizePriorityAccounts(list) {
     const out = [];
     const seen = new Set();
+    let enabledCount = 0;
     if (!Array.isArray(list)) return out;
     for (const raw of list) {
       const account = normalizePriorityAccount(raw);
       if (!account || seen.has(account.mid)) continue;
       seen.add(account.mid);
+      if (account.enabled) {
+        if (enabledCount >= PRIORITY_ACCOUNT_LIMIT) account.enabled = false;
+        else enabledCount += 1;
+      }
       out.push(account);
-      if (out.length >= PRIORITY_ACCOUNT_LIMIT) break;
+      if (out.length >= PRIORITY_ACCOUNT_CONFIG_LIMIT) break;
     }
     return out;
   }
@@ -552,7 +564,7 @@
         existing.enabled = false;
         continue;
       }
-      if (accounts.length >= PRIORITY_ACCOUNT_LIMIT) continue;
+      if (accounts.length >= PRIORITY_ACCOUNT_CONFIG_LIMIT) continue;
       accounts.push({ ...builtIn, enabled: false });
     }
     return accounts;
@@ -572,7 +584,7 @@
         plays: Math.min(plays, 1000000000),
       };
       count += 1;
-      if (count >= 30) break;
+      if (count >= PRIORITY_ACCOUNT_CONFIG_LIMIT) break;
     }
     return out;
   }
@@ -817,6 +829,7 @@
     BVID_RE,
     REPEAT_MODES,
     PRIORITY_ACCOUNT_LIMIT,
+    PRIORITY_ACCOUNT_CONFIG_LIMIT,
     PRIORITY_SEARCH_MODES,
     PRIORITY_DEFAULTS_VERSION,
     PRIORITY_DISPLAY_LIMIT,
