@@ -28,24 +28,36 @@ const {
     const { app, page, errors } = session;
     const muted = await muteForTest(page);
     assert.equal(muted.muted, true);
-    await page.fill('#searchInput', '10秒 测试视频');
-    await page.press('#searchInput', 'Enter');
-    const info = await searchOrRetry(page);
-    assert.ok(info.rows > 0, 'short-video search returned no rows');
-    const rows = await page.locator('.track-row').evaluateAll((nodes) =>
-      nodes.map((node) => ({
-        bvid: node.dataset.bvid,
-        durationText: node.querySelector('.track-duration')?.textContent || '0:00',
-        title: node.querySelector('.track-title')?.textContent || '',
-      }))
-    );
-    const candidates = rows
-      .map((row) => ({ ...row, seconds: core.parseDuration(row.durationText) }))
-      .filter((row) => row.seconds >= 8 && row.seconds <= 45)
-      .sort((a, b) => b.seconds - a.seconds);
+    const queries = ['10秒 测试视频', '15秒 短视频', '30秒 音乐', '一分钟 轻音乐'];
+    let rows = [];
+    let candidates = [];
+    for (const query of queries) {
+      await page.fill('#searchInput', query);
+      await page.press('#searchInput', 'Enter');
+      let info;
+      try {
+        info = await searchOrRetry(page);
+      } catch (error) {
+        console.log(`short-video search skipped (${query}): ${error.message}`);
+        continue;
+      }
+      if (!info.rows) continue;
+      rows = await page.locator('.track-row').evaluateAll((nodes) =>
+        nodes.map((node) => ({
+          bvid: node.dataset.bvid,
+          durationText: node.querySelector('.track-duration')?.textContent || '0:00',
+          title: node.querySelector('.track-title')?.textContent || '',
+        }))
+      );
+      candidates = rows
+        .map((row) => ({ ...row, seconds: core.parseDuration(row.durationText) }))
+        .filter((row) => row.seconds >= 8 && row.seconds <= 45)
+        .sort((a, b) => b.seconds - a.seconds);
+      if (candidates.length >= 2) break;
+    }
     assert.ok(
       candidates.length >= 2,
-      `need two short videos (8–45s), found: ${JSON.stringify(rows.map((r) => [r.bvid, r.durationText]))}`
+      `need two short videos (8–45s), last search results: ${JSON.stringify(rows.map((r) => [r.bvid, r.durationText]))}`
     );
     const first = candidates[0];
     const second = candidates[1];

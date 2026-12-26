@@ -19,6 +19,7 @@ const {
   PLAYLIST_MAX_FILE_BYTES,
   createPlaylistDocument,
   parsePlaylistDocument,
+  cleanString,
 } = require('../shared/player-core');
 
 if (process.env.BILITUNE_USER_DATA) {
@@ -135,8 +136,11 @@ function registerIpc() {
 
   registerSafeHandle('library:load', async () => library);
 
-  registerSafeHandle('playlist:export', async (event, tracks) => {
-    const document = createPlaylistDocument(tracks, '我的收藏');
+  registerSafeHandle('playlist:export', async (event, payload) => {
+    const tracks = Array.isArray(payload) ? payload : payload && payload.tracks;
+    const rawName = Array.isArray(payload) ? '我的收藏' : payload && payload.name;
+    const name = cleanString(rawName, 60) || '我的收藏';
+    const document = createPlaylistDocument(tracks, name);
     if (!document.trackCount) {
       throw new Error('收藏列表是空的，没有可导出的歌曲。');
     }
@@ -150,7 +154,7 @@ function registerIpc() {
       title: '导出收藏歌单',
       defaultPath: path.join(
         documentsPath,
-        `BiliTune-我的收藏-${new Date().toISOString().slice(0, 10)}.json`
+        `BiliTune-${name.replace(/[\\/:*?"<>|]/g, '_')}-${new Date().toISOString().slice(0, 10)}.json`
       ),
       filters: [{ name: 'BiliTune 歌单 (JSON)', extensions: ['json'] }],
     };
@@ -186,6 +190,31 @@ function registerIpc() {
     const parsed = parsePlaylistDocument(text);
     return { canceled: false, fileName: path.basename(filePath), ...parsed };
   });
+
+  registerSafeHandle('favorites:list-folders', async (event, mid) =>
+    service.getFavoriteFolders(mid)
+  );
+  registerSafeHandle('favorites:folder-info', async (event, mediaId) =>
+    service.getFavoriteFolderInfo(mediaId)
+  );
+  registerSafeHandle('favorites:folder-items', async (event, mediaId) =>
+    service.getFavoriteFolderItems(mediaId)
+  );
+  registerSafeHandle('favorites:create-folder', async (event, title) =>
+    service.createFavoriteFolder(title)
+  );
+  registerSafeHandle('favorites:rename-folder', async (event, payload) =>
+    service.renameFavoriteFolder(payload && payload.mediaId, payload && payload.title)
+  );
+  registerSafeHandle('favorites:triple', async (event, payload) =>
+    service.favoriteVideo(payload)
+  );
+  registerSafeHandle('favorites:add', async (event, payload) =>
+    service.addFavoriteVideo(payload)
+  );
+  registerSafeHandle('favorites:unfavorite', async (event, payload) =>
+    service.unfavoriteVideo(payload)
+  );
 
   ipcMain.on('library:save', (event, payload) => {
     if (!isTrustedSender(event)) return;
@@ -365,7 +394,7 @@ function createPlayerServices(win) {
     onBrowserState: (state) => sendToRenderer('browser:state', state),
     onAccount: (account) => sendToRenderer('account:changed', account),
   });
-  service.setPageFetch((url) => browser.pageFetch(url));
+  service.setPageFetch((url, options) => browser.pageFetch(url, options));
 
   const storeFile = path.join(app.getPath('userData'), 'bili-tune.json');
   store = new JsonStore(storeFile, { library: sanitizeLibrary(null) });

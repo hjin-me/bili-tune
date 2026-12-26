@@ -13,12 +13,12 @@ const {
   applyPriorityAccountDefaults,
   normalizePriorityStats,
   normalizePriorityAttribution,
+  normalizeFavoriteCollections,
 } = require('../shared/player-core');
 
 const DEFAULT_LIBRARY = Object.freeze({
   queue: [],
   currentBvid: null,
-  favorites: [],
   recent: [],
   repeatMode: 'list',
   volume: 0.8,
@@ -29,6 +29,9 @@ const DEFAULT_LIBRARY = Object.freeze({
   priorityDefaultsVersion: PRIORITY_DEFAULTS_VERSION,
   priorityStats: {},
   priorityAttribution: {},
+  favoriteCollections: normalizeFavoriteCollections([], []),
+  activeFavoriteCollectionId: 'default',
+  favoriteTargetCollectionId: 'default',
 });
 
 function emptyLibrary() {
@@ -38,7 +41,6 @@ function emptyLibrary() {
 function sanitizeLibrary(input) {
   const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const queue = uniqueTracks(source.queue).slice(0, 400);
-  const favorites = uniqueTracks(source.favorites).slice(0, 500);
   const recent = uniqueTracks(source.recent).slice(0, 80);
   const queuedIds = new Set(queue.map((track) => track.bvid));
   const currentBvid =
@@ -56,6 +58,24 @@ function sanitizeLibrary(input) {
   const priorityDefaultsVersion = PRIORITY_DEFAULTS_VERSION;
   const priorityStats = normalizePriorityStats(source.priorityStats);
   const priorityAttribution = normalizePriorityAttribution(source.priorityAttribution);
+  const favoriteCollections = normalizeFavoriteCollections(
+    source.favoriteCollections,
+    source.favorites
+  );
+  const activeFavoriteCollectionId = favoriteCollections.some(
+    (collection) => collection.id === source.activeFavoriteCollectionId
+  )
+    ? source.activeFavoriteCollectionId
+    : favoriteCollections[0].id;
+  const targetCollection =
+    favoriteCollections.find(
+      (collection) =>
+        collection.kind === 'managed' &&
+        collection.id === source.favoriteTargetCollectionId
+    ) || favoriteCollections.find((collection) => collection.kind === 'managed');
+  const favoriteTargetCollectionId = targetCollection
+    ? targetCollection.id
+    : favoriteCollections[0].id;
   const rawVolume = Number(source.volume);
   const volume = Number.isFinite(rawVolume) ? clamp(rawVolume, 0, 1) : DEFAULT_LIBRARY.volume;
   const searchHistory = [];
@@ -69,7 +89,6 @@ function sanitizeLibrary(input) {
   return {
     queue,
     currentBvid,
-    favorites,
     recent,
     repeatMode,
     volume: Math.round(volume * 1000) / 1000,
@@ -80,6 +99,9 @@ function sanitizeLibrary(input) {
     priorityDefaultsVersion,
     priorityStats,
     priorityAttribution,
+    favoriteCollections,
+    activeFavoriteCollectionId,
+    favoriteTargetCollectionId,
   };
 }
 

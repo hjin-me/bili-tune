@@ -161,16 +161,15 @@ function step(label) {
     step('拖动播放进度后跳到目标位置并自动继续播放');
 
     await page.locator('#playerLikeBtn').click();
-    await sleep(350);
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('请先登录 B 站')),
+      null,
+      { timeout: 5000 }
+    );
     let library = await getLibrary(page);
-    assert.equal(library.favorites.length, 1);
-    assert.equal(library.favorites[0].bvid, firstBvid);
-    assert.match(await page.locator('#playerLikeBtn').getAttribute('class'), /is-favorite/);
-    await page.locator('.nav-item[data-view="favorites"]').click();
-    await page.waitForSelector('.track-row');
-    assert.equal(await page.locator('.track-row').count(), 1);
-    assert.equal(await page.locator('#viewTitle').innerText(), '我的收藏');
-    step('收藏当前歌曲后，“我的收藏”中立即可见');
+    assert.equal(library.favoriteCollections[0].tracks.length, 0);
+    assert.ok(!(await page.locator('#playerLikeBtn').getAttribute('class')).includes('is-favorite'));
+    step('未登录时点击收藏会提示登录，不会静默写入 B 站收藏夹');
 
     await page.locator('.nav-item[data-view="search"]').click();
     await page.waitForSelector('.track-row');
@@ -302,7 +301,7 @@ function step(label) {
     const beforeClose = await getLibrary(page);
     const beforeState = await getState(page);
     assert.deepEqual(beforeClose.searchHistory, [SEARCH]);
-    assert.equal(beforeClose.favorites.length, 1);
+    assert.equal(beforeClose.favoriteCollections[0].tracks.length, 0);
     assert.ok(beforeClose.queue.length >= 3);
     assert.equal(beforeClose.currentBvid, adoptionTarget);
     assert.equal(beforeClose.muted, true);
@@ -317,7 +316,7 @@ function step(label) {
     const afterClose = await getLibrary(page);
     const afterState = await getState(page);
     assert.deepEqual(afterClose.queue.map((t) => t.bvid), beforeClose.queue.map((t) => t.bvid));
-    assert.deepEqual(afterClose.favorites.map((t) => t.bvid), beforeClose.favorites.map((t) => t.bvid));
+    assert.deepEqual(afterClose.favoriteCollections, beforeClose.favoriteCollections);
     assert.deepEqual(afterClose.searchHistory, beforeClose.searchHistory);
     assert.equal(afterClose.currentBvid, beforeClose.currentBvid);
     assert.equal(afterClose.muted, true);
@@ -325,9 +324,9 @@ function step(label) {
     assert.ok((await page.locator('#playerTitle').innerText()).length > 0);
     assert.equal(await page.locator('#viewTitle').innerText(), '发现音乐');
     assert.equal(await page.locator('#navQueueCount').innerText(), String(beforeClose.queue.length));
-    assert.equal(await page.locator('#navFavoriteCount').innerText(), '1');
+    assert.equal(await page.locator('#navFavoriteCount').isHidden(), true);
     assert.equal(session.errors.length, 0, `renderer errors after relaunch: ${session.errors.join(' | ')}`);
-    step('重启应用后队列、收藏、当前歌曲、搜索历史与静音状态全部恢复，且不会误自动播放');
+    step('重启应用后队列、当前歌曲、搜索历史与静音状态全部恢复，且不会误自动播放');
 
     console.log(`LIVE_CORE_E2E_OK (${completed} checks, profile ${path.basename(userData)})`);
   } finally {

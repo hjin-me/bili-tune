@@ -126,6 +126,42 @@ function normalizeVideoPayload(data) {
   });
 }
 
+function normalizeFavoriteFolderRecord(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id == null ? '' : raw.id).trim();
+  if (!/^[1-9]\d{0,19}$/.test(id)) return null;
+  const title = cleanString(raw.title || raw.name, 80);
+  if (!title) return null;
+  return {
+    id,
+    fid: cleanString(raw.fid == null ? '' : String(raw.fid), 30),
+    mid: cleanString(raw.mid == null ? '' : String(raw.mid), 30),
+    title,
+    attr: Number(raw.attr) || 0,
+    mediaCount: Math.max(0, Math.floor(Number(raw.media_count) || 0)),
+    favState: Number(raw.fav_state) || 0,
+    isDefault: Boolean(Number(raw.is_default_folder) || 0),
+    ownerName: cleanString(raw.upper && raw.upper.name, 60),
+  };
+}
+
+function normalizeFavoriteMedia(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const bvid = raw.bvid || raw.bv_id || '';
+  const count = raw.cnt_info && typeof raw.cnt_info === 'object' ? raw.cnt_info : {};
+  return normalizeTrack({
+    bvid,
+    title: cleanHtmlText(raw.title),
+    author: cleanHtmlText(raw.upper && raw.upper.name),
+    cover: sizedCover(raw.cover, '@672w_378h_1c.webp'),
+    durationSeconds: Number(raw.duration) || 0,
+    viewCount: count.play || 0,
+    favoriteCount: count.collect || 0,
+    description: cleanHtmlText(raw.intro),
+    publishedAt: raw.pubtime,
+  });
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -399,6 +435,353 @@ class BiliApi {
     const track = normalizeVideoPayload(payload.data);
     if (!track) throw new BiliApiError('视频信息为空。', 'EMPTY_VIDEO');
     return track;
+  }
+
+  _favoriteError(payload, status, fallback) {
+    const code = payload && Number.isFinite(Number(payload.code)) ? Number(payload.code) : null;
+    if (code === -101) {
+      return new BiliApiError('请先登录 B 站账号，再使用收藏夹同步。', 'LOGIN_REQUIRED');
+    }
+    if (code === -111) {
+      return new BiliApiError('B 站登录校验已失效，请重新登录后再试。', 'CSRF_INVALID');
+    }
+    if (status === 412 || code === 412 || code === -412 || code === -799) {
+      return new BiliApiError(
+        'B 站暂时限制了收藏夹操作，请稍后再试；也可以切到“B 站浏览器”完成页面验证。',
+        'RATE_LIMITED'
+      );
+    }
+    const message = cleanString(payload && payload.message, 140) || fallback || 'B 站收藏夹操作失败。';
+    return new BiliApiError(message, code == null ? 'FAVORITE_ERROR' : `BILI_${code}`);
+  }
+
+  async _favoriteRead(url) {
+    const payload = await this._request(url);
+    if (payload && payload.code === 0) return payload;
+    throw this._favoriteError(payload, 0, '无法读取 B 站收藏夹。');
+  }
+
+  async _pageJson(url, options) {
+    if (typeof this.pageFetch !== 'function') {
+      throw new BiliApiError(
+        'B 站收藏夹服务尚未就绪，请重启应用后再试。',
+        'FAVORITE_CONTEXT'
+      );
+    }
+    let raw;
+    try {
+      raw = await this.pageFetch(url, options);
+    } catch (error) {
+      throw new BiliApiError(
+        '无法通过内嵌 B 站页面执行收藏夹操作，请稍后重试或重新登录。',
+        'FAVORITE_CONTEXT'
+      );
+    }
+    if (raw && raw.error) {
+      throw new BiliApiError(`B 站页面请求失败：${cleanString(raw.error, 100)}`, 'FAVORITE_CONTEXT');
+    }
+    let payload = null;
+    try {
+      payload = JSON.parse(String((raw && raw.text) || ''));
+    } catch {
+      payload = null;
+    }
+    if (!payload) {
+      throw new BiliApiError(
+        `B 站返回了无法识别的数据（HTTP ${Number(raw && raw.status) || 0}）。`,
+        'BAD_RESPONSE'
+      );
+    }
+    if (payload.code === 0) return payload;
+    throw this._favoriteError(payload, Number(raw && raw.status) || 0);
+  }
+
+  async _getCsrfToken() {
+    const cookies = await this.session.cookies.get({ name: 'bili_jct' });
+    const token = cookies && cookies[0] && cookies[0].value;
+    if (!token) {
+      throw new BiliApiError('请先登录 B 站账号，再使用收藏夹同步。', 'LOGIN_REQUIRED');
+    }
+    return token;
+  }
+
+  async _postFavoriteForm(url, params) {
+    const csrf = await this._getCsrfToken();
+    const body = new URLSearchParams({ ...(params || {}), csrf }).toString();
+    return this._pageJson(url, {
+      method: 'POST',
+      contentType: 'application/x-www-form-urlencoded',
+      body,
+    });
+  }
+
+  async getFavoriteFolders(mid) {
+    const uid = String(mid == null ? '' : mid).trim();
+    if (!/^[1-9]\d{0,19}$/.test(uid)) throw new BiliApiError('账号 UID 无效。', 'BAD_MID');
+    const payload = await this._favoriteRead(
+      `https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=${uid}`
+    );
+    const list = payload.data && Array.isArray(payload.data.list) ? payload.data.list : [];
+    return list.map(normalizeFavoriteFolderRecord).filter(Boolean);
+  }
+
+  async getFavoriteFolderInfo(mediaId) {
+    const id = String(mediaId == null ? '' : mediaId).trim();
+    if (!/^[1-9]\d{0,19}$/.test(id)) throw new BiliApiError('收藏夹编号无效。', 'BAD_FOLDER');
+    const payload = await this._favoriteRead(
+      `https://api.bilibili.com/x/v3/fav/folder/info?media_id=${id}`
+    );
+    const folder = normalizeFavoriteFolderRecord(payload.data);
+    if (!folder) throw new BiliApiError('没有找到这个收藏夹。', 'FOLDER_NOT_FOUND');
+    return folder;
+  }
+
+  async getFavoriteFolderItems(mediaId, options) {
+    const id = String(mediaId == null ? '' : mediaId).trim();
+    if (!/^[1-9]\d{0,19}$/.test(id)) throw new BiliApiError('收藏夹编号无效。', 'BAD_FOLDER');
+    const maxItems = Math.max(1, Math.min(1000, Math.floor(Number(options && options.maxItems) || 1000)));
+    const tracks = [];
+    const seen = new Set();
+    let info = null;
+    let hasMore = true;
+    let page = 1;
+    while (hasMore && tracks.length < maxItems && page <= 60) {
+      const url =
+        `https://api.bilibili.com/x/v3/fav/resource/list?media_id=${id}` +
+        `&pn=${page}&ps=20&keyword=&order=mtime&type=0&tid=0&platform=web`;
+      const payload = await this._favoriteRead(url);
+      const data = payload.data || {};
+      if (data.info) info = data.info;
+      const medias = Array.isArray(data.medias) ? data.medias : [];
+      for (const item of medias) {
+        const track = normalizeFavoriteMedia(item);
+        if (!track || seen.has(track.bvid)) continue;
+        seen.add(track.bvid);
+        tracks.push(track);
+        if (tracks.length >= maxItems) break;
+      }
+      hasMore = Boolean(data.has_more) && medias.length > 0;
+      page += 1;
+      if (hasMore && tracks.length < maxItems) await sleep(160);
+    }
+    const folder = info
+      ? normalizeFavoriteFolderRecord({ ...info, media_count: info.media_count, title: info.title })
+      : null;
+    return { folder, tracks, mediaCount: Math.max(0, Number((info && info.media_count) || 0)), hasMore };
+  }
+
+  async createFavoriteFolder(title) {
+    const clean = cleanString(title, 80);
+    if (!clean) throw new BiliApiError('请输入收藏夹名称。', 'BAD_TITLE');
+    if (Array.from(clean).length > 20) {
+      throw new BiliApiError('B 站收藏夹名称最多 20 个字。', 'BAD_TITLE');
+    }
+    const payload = await this._postFavoriteForm(
+      'https://api.bilibili.com/x/v3/fav/folder/add',
+      { title: clean, privacy: '0' }
+    );
+    const folder = normalizeFavoriteFolderRecord(payload.data);
+    if (!folder) throw new BiliApiError('收藏夹已创建，但没有返回收藏夹信息。', 'BAD_RESPONSE');
+    return folder;
+  }
+
+  async renameFavoriteFolder(mediaId, title) {
+    const id = String(mediaId == null ? '' : mediaId).trim();
+    const clean = cleanString(title, 80);
+    if (!/^[1-9]\d{0,19}$/.test(id)) throw new BiliApiError('收藏夹编号无效。', 'BAD_FOLDER');
+    if (!clean) throw new BiliApiError('请输入收藏夹名称。', 'BAD_TITLE');
+    if (Array.from(clean).length > 20) {
+      throw new BiliApiError('B 站收藏夹名称最多 20 个字。', 'BAD_TITLE');
+    }
+    await this._postFavoriteForm('https://api.bilibili.com/x/v3/fav/folder/edit', {
+      media_id: id,
+      title: clean,
+      intro: '',
+      privacy: '0',
+    });
+    return { id, title: clean };
+  }
+
+  async favoriteVideo(payload) {
+    const bvid = String(payload && payload.bvid == null ? '' : payload.bvid).trim();
+    const folderId = String(payload && payload.folderId == null ? '' : payload.folderId).trim();
+    if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) throw new BiliApiError('视频编号无效。', 'BAD_BVID');
+    if (!/^[1-9]\d{0,19}$/.test(folderId)) {
+      throw new BiliApiError('目标收藏夹无效。', 'BAD_FOLDER');
+    }
+    const videoPayload = await this._request(
+      `${VIDEO_ENDPOINT}?bvid=${encodeURIComponent(bvid)}`
+    );
+    if (!videoPayload || videoPayload.code !== 0 || !videoPayload.data) {
+      throw this._favoriteError(videoPayload, 0, '无法读取视频信息。');
+    }
+    const video = videoPayload.data;
+    const aid = String(video.aid || '').trim();
+    if (!/^[1-9]\d{0,19}$/.test(aid)) throw new BiliApiError('视频缺少 aid。', 'BAD_VIDEO');
+    const copyright = Number(video.copyright) || 1;
+    const maxCoins = copyright === 2 ? 1 : 2;
+    const errors = [];
+    try {
+      await this._postFavoriteForm('https://api.bilibili.com/x/v3/fav/resource/deal', {
+        rid: aid,
+        type: '2',
+        add_media_ids: folderId,
+        del_media_ids: '',
+        platform: 'web',
+      });
+    } catch (error) {
+      throw new BiliApiError(
+        `收藏到 B 站收藏夹失败：${error instanceof Error ? error.message : '未知错误'}`,
+        (error && error.code) || 'FAVORITE_FAILED'
+      );
+    }
+
+    let like = { status: 'skipped' };
+    try {
+      const state = await this._pageJson(
+        `https://api.bilibili.com/x/web-interface/archive/has/like?aid=${aid}`
+      );
+      if (Number(state.data) === 1) {
+        like = { status: 'already' };
+      } else {
+        await this._postFavoriteForm('https://api.bilibili.com/x/web-interface/archive/like', {
+          aid,
+          like: '1',
+        });
+        like = { status: 'done' };
+      }
+    } catch (error) {
+      like = { status: 'failed', message: error.message, code: error.code };
+      errors.push({ action: 'like', message: error.message, code: error.code });
+    }
+
+    let coin = { status: 'skipped', added: 0, before: 0, max: maxCoins };
+    try {
+      const state = await this._pageJson(
+        `https://api.bilibili.com/x/web-interface/archive/coins?aid=${aid}`
+      );
+      const before = Number(state.data && state.data.multiply) || 0;
+      const added = Math.max(0, maxCoins - before);
+      if (added === 0) {
+        coin = { status: 'already', added: 0, before, max: maxCoins };
+      } else {
+        await this._postFavoriteForm(
+          'https://api.bilibili.com/x/web-interface/coin/add',
+          { aid, multiply: String(added), select_like: '0' }
+        );
+        coin = { status: 'done', added, before, max: maxCoins };
+      }
+    } catch (error) {
+      coin = {
+        status: 'failed',
+        added: 0,
+        before: 0,
+        max: maxCoins,
+        message: error.message,
+        code: error.code,
+      };
+      errors.push({ action: 'coin', message: error.message, code: error.code });
+    }
+
+    return {
+      bvid,
+      aid,
+      folderId,
+      copyright,
+      maxCoins,
+      favorite: { status: 'done' },
+      like,
+      coin,
+      errors,
+    };
+  }
+
+  async addFavoriteVideo(payload) {
+    const bvid = String(payload && payload.bvid == null ? '' : payload.bvid).trim();
+    const folderId = String(payload && payload.folderId == null ? '' : payload.folderId).trim();
+    if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) throw new BiliApiError('视频编号无效。', 'BAD_BVID');
+    if (!/^[1-9]\d{0,19}$/.test(folderId)) {
+      throw new BiliApiError('目标收藏夹无效。', 'BAD_FOLDER');
+    }
+    const videoPayload = await this._request(
+      `${VIDEO_ENDPOINT}?bvid=${encodeURIComponent(bvid)}`
+    );
+    if (!videoPayload || videoPayload.code !== 0 || !videoPayload.data) {
+      throw this._favoriteError(videoPayload, 0, '无法读取视频信息。');
+    }
+    const aid = String(videoPayload.data.aid || '').trim();
+    if (!/^[1-9]\d{0,19}$/.test(aid)) throw new BiliApiError('视频缺少 aid。', 'BAD_VIDEO');
+    await this._postFavoriteForm('https://api.bilibili.com/x/v3/fav/resource/deal', {
+      rid: aid,
+      type: '2',
+      add_media_ids: folderId,
+      del_media_ids: '',
+      platform: 'web',
+    });
+    return { bvid, aid, folderId, status: 'done' };
+  }
+
+  async unfavoriteVideo(payload) {
+    const bvid = String(payload && payload.bvid == null ? '' : payload.bvid).trim();
+    if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) throw new BiliApiError('视频编号无效。', 'BAD_BVID');
+    const folderIds = Array.from(
+      new Set(
+        (Array.isArray(payload && payload.folderIds) ? payload.folderIds : [])
+          .map((id) => String(id == null ? '' : id).trim())
+          .filter((id) => /^[1-9]\d{0,19}$/.test(id))
+      )
+    );
+    if (!folderIds.length) throw new BiliApiError('没有可移除的 B 站收藏夹。', 'BAD_FOLDER');
+    const videoPayload = await this._request(
+      `${VIDEO_ENDPOINT}?bvid=${encodeURIComponent(bvid)}`
+    );
+    if (!videoPayload || videoPayload.code !== 0 || !videoPayload.data) {
+      throw this._favoriteError(videoPayload, 0, '无法读取视频信息。');
+    }
+    const aid = String(videoPayload.data.aid || '').trim();
+    if (!/^[1-9]\d{0,19}$/.test(aid)) throw new BiliApiError('视频缺少 aid。', 'BAD_VIDEO');
+    try {
+      await this._postFavoriteForm('https://api.bilibili.com/x/v3/fav/resource/deal', {
+        rid: aid,
+        type: '2',
+        add_media_ids: '',
+        del_media_ids: folderIds.join(','),
+        platform: 'web',
+      });
+    } catch (error) {
+      throw new BiliApiError(
+        `从 B 站收藏夹移除失败：${error instanceof Error ? error.message : '未知错误'}`,
+        (error && error.code) || 'FAVORITE_FAILED'
+      );
+    }
+
+    const errors = [];
+    let like = { status: 'skipped' };
+    try {
+      const state = await this._pageJson(
+        `https://api.bilibili.com/x/web-interface/archive/has/like?aid=${aid}`
+      );
+      if (Number(state.data) !== 1) {
+        like = { status: 'not-liked' };
+      } else {
+        await this._postFavoriteForm('https://api.bilibili.com/x/web-interface/archive/like', {
+          aid,
+          like: '2',
+        });
+        like = { status: 'done' };
+      }
+    } catch (error) {
+      like = { status: 'failed', message: error.message, code: error.code };
+      errors.push({ action: 'like', message: error.message, code: error.code });
+    }
+    return {
+      bvid,
+      aid,
+      folderIds,
+      favorite: { status: 'done' },
+      like,
+      errors,
+    };
   }
 
   async getAccount() {
@@ -689,6 +1072,8 @@ module.exports = {
   cleanHtmlText,
   normalizeSearchItem,
   normalizeVideoPayload,
+  normalizeFavoriteFolderRecord,
+  normalizeFavoriteMedia,
   normalizeSpaceItem,
   normalizeSpaceSearchPayload,
   sizedCover,

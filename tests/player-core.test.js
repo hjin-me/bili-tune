@@ -502,3 +502,94 @@ test('mergePlaylistTracks keeps existing favourites, deduplicates and respects t
   assert.equal(core.PLAYLIST_MAX_TRACKS, 500);
   assert.equal(core.PLAYLIST_MAX_FILE_BYTES, 4 * 1024 * 1024);
 });
+
+test('favourite folder titles carry the local collection name and fit Bilibili title limits', () => {
+  const title = core.favoriteFolderTitle('我的收藏', 1);
+  assert.equal(title, 'BiliTune-我的收藏-01');
+  assert.deepEqual(core.parseFavoriteFolderTitle(title), { name: '我的收藏', volume: 1 });
+  assert.deepEqual(core.parseFavoriteFolderTitle('BiliTune-日语歌-02'), {
+    name: '日语歌',
+    volume: 2,
+  });
+  assert.equal(core.parseFavoriteFolderTitle('BiliTune 01'), null);
+  assert.deepEqual(core.parseLegacyFavoriteFolderTitle('BiliTune 01'), { volume: 1 });
+  assert.equal(core.favoriteFolderTitle('12345678', 1).length, 20);
+  assert.equal(core.validateFavoriteCollectionName('日语歌').ok, true);
+  assert.equal(core.validateFavoriteCollectionName('123456789').ok, false);
+  assert.equal(core.validateFavoriteCollectionName('   ').ok, false);
+});
+
+test('favourite folder URLs resolve Space share links, media ids and medialist links', () => {
+  assert.deepEqual(
+    core.parseFavoriteFolderUrl(
+      'https://space.bilibili.com/169531/favlist?fid=48311409&ftype=create'
+    ),
+    { mid: '169531', fid: '48311409', mediaId: null }
+  );
+  assert.deepEqual(
+    core.parseFavoriteFolderUrl('space.bilibili.com/169531/favlist?fid=123'),
+    { mid: '169531', fid: '123', mediaId: null }
+  );
+  assert.deepEqual(core.parseFavoriteFolderUrl('4831140931'), {
+    mid: null,
+    fid: null,
+    mediaId: '4831140931',
+  });
+  assert.deepEqual(core.parseFavoriteFolderUrl('https://www.bilibili.com/medialist/play/4831140931'), {
+    mid: null,
+    fid: null,
+    mediaId: '4831140931',
+  });
+  assert.deepEqual(core.parseFavoriteFolderUrl('https://www.bilibili.com/list/ml4831140931'), {
+    mid: null,
+    fid: null,
+    mediaId: '4831140931',
+  });
+  assert.equal(core.parseFavoriteFolderUrl('https://example.com/not-a-fav'), null);
+  assert.equal(core.parseFavoriteFolderUrl('not a link'), null);
+});
+
+test('favourite collections sanitize, deduplicate and migrate legacy favourites', () => {
+  const one = playlistTestTrack(1);
+  const two = playlistTestTrack(2);
+  const migrated = core.normalizeFavoriteCollections(null, [one, two, one]);
+  assert.equal(migrated.length, 1);
+  assert.equal(migrated[0].id, 'default');
+  assert.deepEqual(migrated[0].tracks.map((track) => track.bvid), [one.bvid, two.bvid]);
+
+  const collections = core.normalizeFavoriteCollections(
+    [
+      {
+        id: 'fav-a',
+        name: '日语歌',
+        kind: 'managed',
+        tracks: [one],
+        remote: {
+          mid: '169531',
+          folders: [{ id: '4831140931', fid: '48311409', title: 'BiliTune-日语歌-01', volume: 1, mediaCount: 3 }],
+        },
+      },
+      {
+        id: 'fav-a',
+        name: '重复 ID',
+        kind: 'managed',
+        tracks: [],
+      },
+      {
+        id: 'fav-b',
+        name: '导入',
+        kind: 'imported',
+        tracks: [two],
+        source: { kind: 'bilibili', url: 'https://space.bilibili.com/1/favlist?fid=2', mid: '1', mediaId: '2', ownerName: 'UP', importedAt: 10 },
+      },
+    ],
+    [one]
+  );
+  assert.deepEqual(collections.map((collection) => collection.id), ['fav-a', 'fav-b']);
+  assert.equal(collections[0].name, '日语歌');
+  assert.equal(collections[0].remote.mid, '169531');
+  assert.equal(collections[0].remote.folders[0].mediaCount, 3);
+  assert.equal(collections[1].kind, 'imported');
+  assert.equal(collections[1].source.kind, 'bilibili');
+  assert.equal(collections[1].source.ownerName, 'UP');
+});

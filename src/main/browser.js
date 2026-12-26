@@ -442,17 +442,30 @@ class BrowserController {
    * endpoint is rejected by Electron's main-process fetch (ERR_BLOCKED_BY_CLIENT), but
    * works from a real bilibili.com page origin with the user's normal cookies.
    */
-  async pageFetch(url) {
+  async pageFetch(url, options) {
     if (this.destroyed) throw new Error('B 站页面已关闭。');
     const waitUntil = Date.now() + 2500;
     while (this.wc.isLoading() && Date.now() < waitUntil) await sleep(100);
     if (!isBilibiliUrl(this.wc.getURL())) throw new Error('当前不在 B 站页面。');
+    const method = options && options.method === 'POST' ? 'POST' : 'GET';
+    const body = method === 'POST' && typeof options.body === 'string' ? options.body : undefined;
+    const contentType =
+      method === 'POST'
+        ? String((options && options.contentType) || 'application/x-www-form-urlencoded')
+        : '';
+    if (method === 'POST' && !body) throw new Error('B 站页面 POST 请求缺少请求体。');
+    const request = {
+      method,
+      credentials: 'include',
+      headers: { Accept: 'application/json, text/plain, */*' },
+    };
+    if (method === 'POST') {
+      request.headers['Content-Type'] = contentType;
+      request.body = body;
+    }
     const script = `(async () => {
       try {
-        const response = await fetch(${JSON.stringify(url)}, {
-          credentials: 'include',
-          headers: { Accept: 'application/json, text/plain, */*' }
-        });
+        const response = await fetch(${JSON.stringify(url)}, ${JSON.stringify(request)});
         return { status: response.status, text: await response.text() };
       } catch (error) {
         return { error: String((error && error.message) || error) };

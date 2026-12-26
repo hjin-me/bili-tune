@@ -505,3 +505,231 @@ test('getAccountCard resolves a space account and validates its uid', async () =
   assert.equal(session.calls.length, 1);
   await assert.rejects(() => api.getAccountCard('abc'), (error) => error.code === 'BAD_MID');
 });
+
+/* ------------------------- Favourite folder API tests ------------------------ */
+
+function favoriteTestApi(options = {}) {
+  const calls = { session: [], page: [] };
+  const video = options.video || { aid: 584704860, copyright: 1 };
+  const session = {
+    fetch: async (url) => {
+      calls.session.push(String(url));
+      if (String(url).includes('/x/web-interface/view')) {
+        return jsonResponse({ code: 0, message: 'OK', data: video });
+      }
+      return jsonResponse({ code: 0, message: 'OK', data: {} });
+    },
+    cookies: {
+      get: async ({ name }) => (name === 'bili_jct' ? [{ value: 'test-csrf' }] : []),
+    },
+  };
+  const api = new BiliApi(session);
+  api.setPageFetch(async (url, request) => {
+    calls.page.push({ url: String(url), request: request || {} });
+    const method = (request && request.method) === 'POST' ? 'POST' : 'GET';
+    const params = method === 'POST' ? Object.fromEntries(new URLSearchParams(request.body)) : {};
+    if (method === 'GET') {
+      if (String(url).includes('/archive/has/like')) {
+        return { status: 200, text: JSON.stringify({ code: 0, data: options.like || 0 }) };
+      }
+      if (String(url).includes('/archive/coins')) {
+        return {
+          status: 200,
+          text: JSON.stringify({ code: 0, data: { multiply: options.coin || 0 } }),
+        };
+      }
+      return { status: 200, text: JSON.stringify({ code: 0, data: {} }) };
+    }
+    calls.posts = calls.posts || [];
+    calls.posts.push({ url: String(url), params });
+    if (String(url).includes('/coin/add') && options.coinError) {
+      return { status: 200, text: JSON.stringify(options.coinError) };
+    }
+    if (String(url).includes('/fav/folder/add')) {
+      return {
+        status: 200,
+        text: JSON.stringify({
+          code: 0,
+          message: 'OK',
+          data: {
+            id: 4831140931,
+            fid: 48311409,
+            title: params.title,
+            media_count: 0,
+            attr: 22,
+          },
+        }),
+      };
+    }
+    return { status: 200, text: JSON.stringify({ code: 0, message: 'OK', data: {} }) };
+  });
+  return { api, calls };
+}
+
+test('favoriteVideo favours the folder, likes, and caps repost coins at one', async () => {
+  const { api, calls } = favoriteTestApi({
+    video: { aid: 584704861, copyright: 2 },
+    like: 0,
+    coin: 0,
+  });
+  const result = await api.favoriteVideo({ bvid: 'BV1BZbSzZEGT', folderId: '4831140931' });
+  assert.equal(result.copyright, 2);
+  assert.equal(result.maxCoins, 1);
+  assert.equal(result.favorite.status, 'done');
+  assert.equal(result.like.status, 'done');
+  assert.equal(result.coin.status, 'done');
+  assert.equal(result.coin.added, 1);
+  assert.deepEqual(result.errors, []);
+  const posts = calls.posts.map((entry) => entry.url.split('/x/')[1]);
+  assert.deepEqual(posts, [
+    'v3/fav/resource/deal',
+    'web-interface/archive/like',
+    'web-interface/coin/add',
+  ]);
+  assert.equal(calls.posts[0].params.add_media_ids, '4831140931');
+  assert.equal(calls.posts[0].params.rid, '584704861');
+  assert.equal(calls.posts[1].params.like, '1');
+  assert.equal(calls.posts[2].params.multiply, '1');
+  assert.equal(calls.posts[2].params.select_like, '0');
+  assert.equal(calls.posts[2].params.csrf, 'test-csrf');
+});
+
+test('favoriteVideo tops up an existing one-coin original without re-liking', async () => {
+  const { api, calls } = favoriteTestApi({
+    video: { aid: 584704862, copyright: 1 },
+    like: 1,
+    coin: 1,
+  });
+  const result = await api.favoriteVideo({ bvid: 'BV1BZbSzZEGT', folderId: '4831140931' });
+  assert.equal(result.maxCoins, 2);
+  assert.equal(result.like.status, 'already');
+  assert.equal(result.coin.status, 'done');
+  assert.equal(result.coin.added, 1);
+  const posts = calls.posts.map((entry) => entry.url.split('/x/')[1]);
+  assert.deepEqual(posts, ['v3/fav/resource/deal', 'web-interface/coin/add']);
+  assert.equal(calls.posts[1].params.multiply, '1');
+});
+
+test('favoriteVideo reports a coin failure after still completing the favourite and like', async () => {
+  const { api, calls } = favoriteTestApi({
+    like: 0,
+    coin: 0,
+    coinError: { code: -104, message: '硬币不足' },
+  });
+  const result = await api.favoriteVideo({ bvid: 'BV1BZbSzZEGT', folderId: '4831140931' });
+  assert.equal(result.favorite.status, 'done');
+  assert.equal(result.like.status, 'done');
+  assert.equal(result.coin.status, 'failed');
+  assert.equal(result.errors.length, 1);
+  assert.equal(result.errors[0].action, 'coin');
+  assert.equal(result.errors[0].message, '硬币不足');
+  assert.ok(calls.posts.some((entry) => entry.url.includes('/coin/add')));
+});
+
+test('unfavoriteVideo removes from the selected folders and cancels the like', async () => {
+  const { api, calls } = favoriteTestApi({ like: 1, coin: 2 });
+  const result = await api.unfavoriteVideo({
+    bvid: 'BV1BZbSzZEGT',
+    folderIds: ['4831140931', '9999999991', '4831140931'],
+  });
+  assert.equal(result.favorite.status, 'done');
+  assert.equal(result.like.status, 'done');
+  assert.deepEqual(result.folderIds, ['4831140931', '9999999991']);
+  assert.deepEqual(result.errors, []);
+  const posts = calls.posts.map((entry) => entry.url.split('/x/')[1]);
+  assert.deepEqual(posts, ['v3/fav/resource/deal', 'web-interface/archive/like']);
+  assert.equal(calls.posts[0].params.del_media_ids, '4831140931,9999999991');
+  assert.equal(calls.posts[0].params.add_media_ids, '');
+  assert.equal(calls.posts[1].params.like, '2');
+  assert.ok(!calls.posts.some((entry) => entry.url.includes('/coin/')));
+});
+
+test('favorite folder list uses the title field and item pages normalize media', async () => {
+  const session = {
+    fetch: async (url) => {
+      if (String(url).includes('created/list-all')) {
+        return jsonResponse({
+          code: 0,
+          data: {
+            list: [
+              {
+                id: 4831140931,
+                fid: 48311409,
+                title: 'BiliTune-日语歌-01',
+                media_count: 2,
+                attr: 22,
+              },
+            ],
+          },
+        });
+      }
+      if (String(url).includes('resource/list')) {
+        const page = new URL(String(url)).searchParams.get('pn');
+        if (page === '1') {
+          return jsonResponse({
+            code: 0,
+            data: {
+              info: { id: 4831140931, title: 'BiliTune-日语歌-01', media_count: 2 },
+              medias: [
+                {
+                  bvid: 'BV1BZbSzZEGT',
+                  title: '晴天',
+                  cover: '//i0.hdslb.com/bfs/archive/a.jpg',
+                  duration: 270,
+                  upper: { name: '周杰伦' },
+                  cnt_info: { play: 10, collect: 3 },
+                  pubtime: 1700000000,
+                },
+              ],
+              has_more: true,
+            },
+          });
+        }
+        return jsonResponse({
+          code: 0,
+          data: {
+            info: { id: 4831140931, title: 'BiliTune-日语歌-01', media_count: 2 },
+            medias: [
+              {
+                bvid: 'BV1xx411c7mD',
+                title: '七里香',
+                duration: 299,
+                upper: { name: '周杰伦' },
+              },
+            ],
+            has_more: false,
+          },
+        });
+      }
+      throw new Error('unexpected URL ' + url);
+    },
+    cookies: { get: async () => [] },
+  };
+  const api = new BiliApi(session);
+  const folders = await api.getFavoriteFolders('169531');
+  assert.equal(folders[0].title, 'BiliTune-日语歌-01');
+  assert.equal(folders[0].mediaCount, 2);
+  assert.equal(folders[0].fid, '48311409');
+  const items = await api.getFavoriteFolderItems('4831140931');
+  assert.equal(items.tracks.length, 2);
+  assert.equal(items.tracks[0].bvid, 'BV1BZbSzZEGT');
+  assert.equal(items.tracks[0].author, '周杰伦');
+  assert.equal(items.tracks[0].durationSeconds, 270);
+  assert.equal(items.mediaCount, 2);
+  assert.equal(items.hasMore, false);
+});
+
+test('createFavoriteFolder posts a title with CSRF and normalizes the created folder', async () => {
+  const { api, calls } = favoriteTestApi();
+  const folder = await api.createFavoriteFolder('BiliTune-日语歌-01');
+  assert.equal(folder.id, '4831140931');
+  assert.equal(folder.title, 'BiliTune-日语歌-01');
+  assert.equal(calls.posts.length, 1);
+  assert.equal(calls.posts[0].params.title, 'BiliTune-日语歌-01');
+  assert.equal(calls.posts[0].params.privacy, '0');
+  assert.equal(calls.posts[0].params.csrf, 'test-csrf');
+  await assert.rejects(
+    () => api.createFavoriteFolder('x'.repeat(21)),
+    /最多 20 个字/
+  );
+});

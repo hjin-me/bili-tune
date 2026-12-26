@@ -35,7 +35,13 @@ test('sanitizeLibrary validates current track, deduplicates lists and clamps aud
   const clean = sanitizeLibrary(input);
   assert.deepEqual(clean.queue.map((item) => item.bvid), [bvid(2), bvid(1)]);
   assert.equal(clean.currentBvid, bvid(1));
-  assert.deepEqual(clean.favorites.map((item) => item.bvid), [bvid(1), bvid(3)]);
+  assert.equal(clean.favoriteCollections.length, 1);
+  assert.equal(clean.favoriteCollections[0].id, 'default');
+  assert.equal(clean.favoriteCollections[0].name, '我的收藏');
+  assert.deepEqual(
+    clean.favoriteCollections[0].tracks.map((item) => item.bvid),
+    [bvid(1), bvid(3)]
+  );
   assert.equal(clean.recent.length, 80);
   assert.equal(clean.repeatMode, 'shuffle');
   assert.equal(clean.volume, 1);
