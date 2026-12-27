@@ -103,11 +103,11 @@ src/
 
 - **优先账号名单**是一个聚合适配器：保证 `mid` 不重复、保持用户排序、最多保存 50 个、最多启用 5 个。任何“添加”“启用”“移除”“移动”都必须经过这个名单模型，而不是页面直接 push。
 - **收藏夹**负责名称长度、内置/导入分类的区别、分卷解析与数量限制；B 站收藏夹同步是一次跨系统用例，失败不回滚已成功的收藏，符合现有产品规则。
-- **播放队列**负责当前 BVID 必须在队列中、队列上限、最近播放保留顺序。上一首/下一首与循环策略是纯规则，不依赖 `<video>` 状态。
+- **播放队列**负责当前 BVID 必须在队列中、队列上限、最近播放保留顺序。本轮已把上一首/下一首与循环策略抽为纯领域规则；队列本身仍是 renderer feature，尚未整体迁入领域。
 
 ### 应用服务与领域服务
 
-- 应用服务负责“做一件事”的流程：添加优先账号、启用/停用优先账号、导入歌单、开始播放等。它编排聚合、端口并返回可展示的结果。
+- 应用服务负责“做一件事”的流程。本轮已落地 `application/priority-accounts.js` 的添加、启用/停用、移动、移除；导入歌单、开始播放等仍由 renderer feature 编排，后续继续迁移。
 - 领域服务承载不属于单个实体的规则：优先账号排序权重、账号候选与全站候选的合并去重、歌单文档解析。
 - 例如：`addPriorityAccount` 的“是否变启用”由名单规则决定；renderer 只负责调用并显示结果，不再在事件处理器中复制 `length >= 5`。
 
@@ -129,7 +129,9 @@ src/
 
 因此去掉 renderer 的两个全局脚本依赖，使用原生 ESM 模块和相对导入；不引入 bundler。Electron 入口文件和测试也切换到 ESM。Node 端到端脚本仍可用 `.cjs` 运行，直接测试真实应用。
 
-## 7. 迁移策略与验收
+## 7. 迁移步骤与验收
+
+本轮按以下顺序完成了迁移：
 
 1. 先做 ESM 基线：`package.json`、主进程、renderer、preload 路径、测试同步切换，确保行为不变。
 2. 把 `player-core.js` 按子域拆成 `domain/` 模块，公开入口只导出领域 API。
@@ -144,3 +146,20 @@ src/
 - 同时启用的优先账号上限有单一的领域规则和测试，界面不重复实现判断。
 - renderer 不再访问 `require`/Node 能力，主进程不包含页面拼装。
 - 功能行为、JSON 数据和既有用户偏好保持兼容。
+
+## 8. 本轮落地结果（2026-12-27）
+
+已落地：
+
+- ESM 基线：`package.json` 改为 `"type": "module"`，主进程入口和全部 `.js` 源码/单元测试使用 ESM；renderer 使用 `<script type="module">`，两个 sandboxed preload 保持 `.cjs`。不引入 bundler。
+- 领域层：原 887 行 `player-core.js` 拆为 11 个 `domain/` 文件，`domain/index.js` 对外仍提供原来的 63 个公共符号；旧 `shared/player-core.js` 已删除。
+- 应用层：`application/priority-accounts.js` 封装优先账号的添加、启用/停用、移动、移除、启用上限和配置上限；renderer 的事件处理器只映射结果码并显示提示。
+- 分层目录：主进程、preload、B 站适配器和 JSON 持久化移入 `infrastructure/`；renderer 移入 `presentation/`；`package.json` 入口和全部相对导入同步更新。
+- renderer 拆分：`app.js` 从 **5127 行降到 1394 行**；`presentation/renderer/features/` 下按功能拆出 `library-views.js`（838 行）、`accounts.js`（684 行）、`search.js`（807 行）、`favorites.js`（1307 行）、`playback.js`（570 行）。feature 通过 `presentationScope` 在组合根装配，跨 feature 依赖延迟绑定；领域层不参与这种装配。
+- 验证：`npm test` **56 项通过**；Electron 冒烟覆盖导航与优先账号上限（7 个配置、5 个启用时第 6 个被拦截，停用一个后可启用）；联网核心 E2E **15/15 通过**（搜索、排序/筛选、真实播放、暂停、拖动进度、队列、切歌、浏览器视图、登录入口、重启恢复）。
+
+尚未迁完的部分（下一步的明确工作，而非已宣称完成）：
+
+- `favorites.js` 仍较大（1307 行），收藏夹同步/歌单导入的用例编排还在 presentation；可继续按「同步用例 / 只读导入用例 / 收藏夹视图」拆开，并把用例迁入 application。
+- 播放队列的不变量、搜索的首屏编排还留在 renderer feature；领域层目前只承载排序、歌单/收藏夹数据规则、播放序列等纯规则。
+- `presentationScope` 的延迟绑定是 presentation 层为处理循环依赖采用的务实做法；如果继续演进，应通过显式用例依赖替换掉更多 late-bound 函数。

@@ -103,7 +103,7 @@ open "dist/BiliTune-darwin-arm64/BiliTune.app"
 - **硬性登录限制**：如果视频必须登录、付费或受地区限制才能观看，播放会停下并保留 B 站页面提示。请在“B 站浏览器”完成登录或查看原因，再回到播放条重试。B 站也可能随时调整前端结构；遇到无法播放时请先到内嵌浏览器里看页面提示。
 - **队列优先**：B 站视频结束后会自动跳到推荐视频。BiliTune 的 preload 会提前通知主进程“视频已结束”，让播放队列负责下一首，并忽略这段短暂的推荐跳转。实测 20 秒和 31 秒的短视频自然播完后，都准确切到了队列下一首。
 - **搜索限制**：搜索走 B 站公开的 Web 搜索接口。若 B 站临时限流（HTTP 412），应用会短暂重试一次，然后显示可重试的错误；也可以切到内嵌浏览器里搜索。
-- **网络与页面结构**：`src/main/browser.js` 依赖 B 站的 `.bpx-player-video-wrap video` 和 `.bili-mini-mask` 等页面结构。B 站改版后可能需要更新这些选择器。
+- **网络与页面结构**：`src/infrastructure/bilibili/browser.js` 依赖 B 站的 `.bpx-player-video-wrap video` 和 `.bili-mini-mask` 等页面结构。B 站改版后可能需要更新这些选择器。
 
 ## 优先账号怎么工作
 
@@ -161,31 +161,38 @@ renderer (沙箱化)                  main process                         Bilib
                                    └─────────────────────┘
 ```
 
-- `BrowserWindow` 的渲染进程只加载本地 `src/renderer/index.html`，启用 `contextIsolation`、关闭 `nodeIntegration`，只通过 `src/preload/main-preload.js` 暴露白名单 IPC。
+- `BrowserWindow` 的渲染进程只加载本地 `src/presentation/renderer/index.html`，启用 `contextIsolation`、关闭 `nodeIntegration`，只通过 `src/infrastructure/electron/preload/main-preload.cjs` 暴露白名单 IPC。
 - `WebContentsView` 使用持久化 partition `persist:bilibili`；音乐模式下它只是隐藏（`setVisible(false)`），不销毁、不暂停，因此音乐继续播放。显示时，它的原生边界由渲染进程测量 `#browserViewport` 的矩形来设置；实测与 DOM 矩形逐像素一致。
-- `src/main/bili-api.js` 通过 Electron 的 `session.fetch` 携带 B 站 Cookie 调用全站搜索/视频/账号/收藏夹读取接口，并实现 WBI 签名和账号内关键词搜索。空间搜索、收藏夹创建/改名、收藏/取消收藏、点赞和投币等写操作通过 `BrowserController.pageFetch` 在内嵌 B 站页面里发出（主进程直连会被 B 站或 Electron 拦截），并带上 `bili_jct` CSRF 校验。
-- `src/main/browser.js` 负责视频页加载与播放器控制，并提供页面上下文的 GET/POST fetch。`preload/browser-preload.js` 只做一件事：把 `<video>` 的 `ended` 事件通知主进程，供播放队列接管下一首。
-- `src/shared/player-core.js` 是主进程、渲染进程和测试共用的纯逻辑：BV 号校验、时长/计数格式化、URL 解析、下一首/上一首索引，以及收藏夹命名、公开链接解析与收藏夹数据清洗。
+- `src/infrastructure/bilibili/api.js` 通过 Electron 的 `session.fetch` 携带 B 站 Cookie 调用全站搜索/视频/账号/收藏夹读取接口，并实现 WBI 签名和账号内关键词搜索。空间搜索、收藏夹创建/改名、收藏/取消收藏、点赞和投币等写操作通过 `BrowserController.pageFetch` 在内嵌 B 站页面里发出（主进程直连会被 B 站或 Electron 拦截），并带上 `bili_jct` CSRF 校验。
+- `src/infrastructure/bilibili/browser.js` 负责视频页加载与播放器控制，并提供页面上下文的 GET/POST fetch。`src/infrastructure/electron/preload/browser-preload.cjs` 只做一件事：把 `<video>` 的 `ended` 事件通知主进程，供播放队列接管下一首。
+- `src/domain/` 是纯领域规则，按 `priority`、`discovery`、`library`、`playback`、`shared` 分组；不依赖 Electron、DOM、文件系统或网络。主进程、渲染进程和测试都从 `src/domain/index.js` 导入。
+- `src/application/` 放用例编排。例如 `priority-accounts.js` 统一负责添加、启用/停用、移动、移除以及“同时最多启用 5 个”的规则，并返回稳定结果码；界面只负责翻译为提示。
+- `src/presentation/renderer/app.js` 现在是应用壳和组合根：初始化状态、绑定全局事件、组合各 feature；视图与功能在 `features/` 下（`library-views`、`accounts`、`search`、`favorites`、`playback`）。
 - 渲染层负责把“优先账号结果”与“全站结果”合并：优先结果按综合权重或所选排序取前 5 条置顶、按 BV 号去重，全站结果按 4:3:3 权重排序后追加在后；同时记录检索命中、播放归属与未使用提示。只有账号搜索被明确限制或失败时才显示提示并降级。
+
+更完整的 DDD 学习记录、上下文边界和分层说明见 [docs/architecture/ddd.md](docs/architecture/ddd.md)。项目全部 `.js` 使用原生 ESM；两个 sandboxed preload 保留为 `.cjs`。
 
 ### 目录
 
 ```text
 bili-tune/
 ├── src/
-│   ├── main/
-│   │   ├── main.js          # 窗口、菜单、IPC、生命周期
-│   │   ├── browser.js       # WebContentsView、自动播放、状态轮询、浏览器控制
-│   │   ├── bili-api.js      # B 站搜索、视频详情、账号状态、收藏夹与三连
-│   │   └── store.js         # 本地 JSON 持久化与数据清洗
-│   ├── preload/
-│   │   ├── main-preload.js  # 给渲染进程的白名单 API
-│   │   └── browser-preload.js
-│   ├── renderer/
-│   │   ├── index.html
-│   │   ├── styles.css
-│   │   └── app.js
-│   └── shared/player-core.js
+│   ├── domain/              # 纯规则：shared / priority / discovery / library / playback
+│   │   └── index.js         # 领域公开入口
+│   ├── application/         # 用例编排，例如 priority-accounts.js
+│   ├── infrastructure/
+│   │   ├── electron/
+│   │   │   ├── main.js      # 窗口、菜单、IPC、生命周期
+│   │   │   └── preload/*.cjs
+│   │   ├── bilibili/
+│   │   │   ├── api.js       # B 站搜索、视频详情、账号状态、收藏夹与三连
+│   │   │   └── browser.js   # WebContentsView、自动播放、状态轮询、浏览器控制
+│   │   └── persistence/library-store.js
+│   └── presentation/renderer/
+│       ├── app.js           # 状态初始化、全局事件、feature 组合
+│       ├── index.html
+│       ├── styles.css
+│       └── features/        # library-views / accounts / search / favorites / playback
 ├── scripts/
 │   ├── start.js             # 跨平台开发启动器
 │   ├── package.js           # 打包与 ad-hoc 签名
@@ -205,7 +212,7 @@ npm run test:live # 真实 B 站联网 E2E，静音运行，使用临时配置�
 
 当前版本的实际验证结果：
 
-- `npm test`：**50 项通过**（`player-core`、`store`、`bili-api`）。
+- `npm test`：**56 项通过**（`domain`、`store`、`bili-api`、`priority-accounts-application`）。
 - `npm run test:live`：
   - 核心 E2E **15 项通过**：搜索、排序、时长筛选、自动播放、暂停/继续、拖动进度后继续播放、未登录时收藏提示登录、队列增删、上一首/下一首、正在播放页、浏览器视图边界、手动导航同步、登录入口、重启持久化。
   - 自动连播 E2E：从 8–45 秒的真实短视频里选两条连续播放，首条自然结束后准确切到队列第二条，没有被 B 站推荐跳转抢走。
