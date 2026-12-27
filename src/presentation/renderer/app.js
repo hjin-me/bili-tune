@@ -1,5 +1,4 @@
 import * as core from '../../domain/index.js';
-import * as priorityAccountsApp from '../../application/priority-accounts.js';
 
 import { createLibraryViews } from './features/library-views.js';
 import { createAccountsFeature } from './features/accounts.js';
@@ -228,8 +227,6 @@ import { createPlaybackFeature } from './features/playback.js';
     ui,
     scrollPositions,
     subscriptions,
-    core,
-    priorityAccountsApp,
     appendChildren,
     h,
     icon,
