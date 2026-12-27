@@ -1,13 +1,11 @@
-'use strict';
-
-const { createHash } = require('node:crypto');
-const {
+import { createHash } from 'node:crypto';
+import {
   cleanString,
   normalizeCover,
   normalizePriorityAccount,
   normalizeTrack,
   parseDuration,
-} = require('../shared/player-core');
+} from '../shared/player-core.js';
 
 const SEARCH_ENDPOINT = 'https://api.bilibili.com/x/web-interface/search/type';
 const VIDEO_ENDPOINT = 'https://api.bilibili.com/x/web-interface/view';
@@ -1065,7 +1063,7 @@ class BiliApi {
   }
 }
 
-module.exports = {
+export {
   BiliApi,
   BiliApiError,
   decodeEntities,

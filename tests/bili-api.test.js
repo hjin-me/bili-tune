@@ -1,8 +1,6 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const {
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
   BiliApi,
   BiliApiError,
   decodeEntities,
@@ -15,7 +13,7 @@ const {
   normalizeSpaceSearchPayload,
   mapSpaceOrder,
   matchesSpaceDuration,
-} = require('../src/main/bili-api');
+} from '../src/main/bili-api.js';
 
 function jsonResponse(payload, status = 200) {
   return {

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-'use strict';
 
 /*
  * Cross-platform development launcher.
@@ -11,12 +10,13 @@
  *    BILITUNE_NO_SANDBOX=1 adds --no-sandbox for those environments. It is deliberately
  *    opt-in so a normal desktop launch keeps Chromium's sandbox enabled.
  */
-const { spawn } = require('node:child_process');
-const path = require('node:path');
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let electronPath;
 try {
-  electronPath = require('electron');
+  electronPath = (await import('electron')).default;
 } catch (error) {
   console.error('找不到 Electron。请先在项目目录运行 npm install。');
   console.error(error.message);
@@ -28,7 +28,7 @@ const useNoSandbox =
   process.env.BILITUNE_NO_SANDBOX === '1' || process.argv.includes('--no-sandbox');
 const args = [];
 if (useNoSandbox) args.push('--no-sandbox');
-args.push(path.resolve(__dirname, '..'), ...forwarded);
+args.push(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), ...forwarded);
 
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;

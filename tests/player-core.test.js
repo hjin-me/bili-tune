@@ -1,8 +1,6 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const core = require('../src/shared/player-core');
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as core from '../src/shared/player-core.js';
 
 test('parseDuration handles m:ss, h:mm:ss, long durations and invalid input', () => {
   assert.equal(core.parseDuration('4:30'), 270);

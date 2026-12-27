@@ -1,8 +1,6 @@
-'use strict';
-
-const fs = require('node:fs');
-const path = require('node:path');
-const {
+import fs from 'node:fs';
+import path from 'node:path';
+import {
   clamp,
   cleanString,
   uniqueTracks,
@@ -14,7 +12,7 @@ const {
   normalizePriorityStats,
   normalizePriorityAttribution,
   normalizeFavoriteCollections,
-} = require('../shared/player-core');
+} from '../shared/player-core.js';
 
 const DEFAULT_LIBRARY = Object.freeze({
   queue: [],
@@ -144,4 +142,4 @@ class JsonStore {
   }
 }
 
-module.exports = { DEFAULT_LIBRARY, emptyLibrary, sanitizeLibrary, JsonStore };
+export { DEFAULT_LIBRARY, emptyLibrary, sanitizeLibrary, JsonStore };

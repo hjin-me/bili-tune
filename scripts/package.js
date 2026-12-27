@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-'use strict';
 
 /*
  * Build a double-clickable desktop bundle for the current platform.
@@ -7,12 +6,15 @@
  * It is suitable for local use. Distribution to other Macs would require Developer ID
  * signing and notarization (not included here).
  */
-const fs = require('node:fs');
-const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const { packager } = require('@electron/packager');
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import * as packagerModule from '@electron/packager';
 
-const root = path.resolve(__dirname, '..');
+const { packager } = packagerModule;
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const out = process.env.BILITUNE_PACKAGE_OUT
   ? path.resolve(process.env.BILITUNE_PACKAGE_OUT)
   : path.join(root, 'dist');
@@ -41,7 +43,7 @@ function findCachedElectronZip(dir, expectedName, depth = 0) {
     overwrite: true,
     prune: true,
     asar: true,
-    appVersion: require('../package.json').version,
+    appVersion: packageJson.version,
     appBundleId: 'com.bilitune.desktop',
     appCategoryType: 'public.app-category.music',
     ignore: [
@@ -62,7 +64,9 @@ function findCachedElectronZip(dir, expectedName, depth = 0) {
   // In restricted environments the default user cache (~/Library/Caches/electron)
   // may not be writable. The Electron package's own cache already contains the
   // matching zip from `npm start`; point packager at it directly when available.
-  const electronVersion = require(path.join(root, 'node_modules', 'electron', 'package.json')).version;
+  const electronVersion = JSON.parse(
+    fs.readFileSync(path.join(root, 'node_modules', 'electron', 'package.json'), 'utf8')
+  ).version;
   const expectedZip = `electron-v${electronVersion}-${process.platform}-${process.arch}.zip`;
   const cachedZip = findCachedElectronZip(path.join(root, '.electron-cache'), expectedZip);
   if (cachedZip) {

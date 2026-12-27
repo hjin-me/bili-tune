@@ -1,12 +1,13 @@
-'use strict';
-
-const { WebContentsView, ipcMain, shell } = require('electron');
-const path = require('node:path');
-const {
+import { WebContentsView, ipcMain, shell } from 'electron';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
   clamp,
   extractBvid,
   normalizeTrack,
-} = require('../shared/player-core');
+} from '../shared/player-core.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const HOME_URL = 'https://www.bilibili.com/';
 const LOGIN_URL = 'https://passport.bilibili.com/login';
@@ -201,7 +202,7 @@ class BrowserController {
     this.view = new WebContentsView({
       webPreferences: {
         partition: options.partition,
-        preload: path.join(__dirname, '..', 'preload', 'browser-preload.js'),
+        preload: path.join(__dirname, '..', 'preload', 'browser-preload.cjs'),
         backgroundThrottling: false,
         autoplayPolicy: 'no-user-gesture-required',
         contextIsolation: true,
@@ -1268,7 +1269,7 @@ class BrowserController {
   }
 }
 
-module.exports = {
+export {
   BrowserController,
   isBilibiliUrl,
   isHttpUrl,

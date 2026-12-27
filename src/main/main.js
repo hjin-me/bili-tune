@@ -1,6 +1,4 @@
-'use strict';
-
-const {
+import {
   app,
   BrowserWindow,
   Menu,
@@ -9,18 +7,21 @@ const {
   session,
   shell,
   dialog,
-} = require('electron');
-const fs = require('node:fs');
-const path = require('node:path');
-const { BiliApi } = require('./bili-api');
-const { BrowserController } = require('./browser');
-const { JsonStore, sanitizeLibrary } = require('./store');
-const {
+} from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BiliApi } from './bili-api.js';
+import { BrowserController } from './browser.js';
+import { JsonStore, sanitizeLibrary } from './store.js';
+import {
   PLAYLIST_MAX_FILE_BYTES,
   createPlaylistDocument,
   parsePlaylistDocument,
   cleanString,
-} = require('../shared/player-core');
+} from '../shared/player-core.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 if (process.env.BILITUNE_USER_DATA) {
   app.setPath('userData', path.resolve(process.env.BILITUNE_USER_DATA));
@@ -339,7 +340,7 @@ function createWindow() {
     backgroundColor: '#0d0d12',
     title: 'BiliTune',
     webPreferences: {
-      preload: path.join(__dirname, '..', 'preload', 'main-preload.js'),
+      preload: path.join(__dirname, '..', 'preload', 'main-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

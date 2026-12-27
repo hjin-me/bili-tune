@@ -1,11 +1,9 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { sanitizeLibrary, JsonStore, emptyLibrary } = require('../src/main/store');
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { sanitizeLibrary, JsonStore, emptyLibrary } from '../src/main/store.js';
 
 function bvid(index) {
   return 'BV' + index.toString(36).toUpperCase().padStart(10, '0');

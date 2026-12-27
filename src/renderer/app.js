@@ -1,8 +1,10 @@
+import * as core from '../shared/player-core.js';
+
 (() => {
   'use strict';
 
   const api = window.biliTune;
-  const core = window.BiliTuneCore;
+
   const $ = (selector, root = document) => root.querySelector(selector);
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
