@@ -1,11 +1,12 @@
 // Playback, queue, and player-control feature. Late-bound dependencies come from the renderer composition scope.
+import * as core from '../../../domain/index.js';
+
 export function createPlaybackFeature(scope) {
   const {
     $,
     REPEAT_ICONS,
     REPEAT_LABELS,
     api,
-    core,
     els,
     state,
     ui,

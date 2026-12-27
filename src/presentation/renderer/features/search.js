@@ -1,4 +1,6 @@
 // Presentation feature extracted from app.js. Dependencies are supplied by the renderer composition scope.
+import * as core from '../../../domain/index.js';
+
 export function createSearchFeature(scope) {
   const {
     $,
@@ -6,7 +8,6 @@ export function createSearchFeature(scope) {
     PRESET_QUERIES,
     SORT_OPTIONS,
     api,
-    core,
     els,
     scrollPositions,
     state,

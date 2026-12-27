@@ -1,9 +1,10 @@
 // Presentation feature extracted from app.js. Dependencies are supplied by the renderer composition scope.
+import * as core from '../../../domain/index.js';
+
 export function createFavoritesFeature(scope) {
   const {
     $,
     api,
-    core,
     els,
     state,
     ui,

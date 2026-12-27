@@ -1,11 +1,12 @@
 // Presentation feature extracted from app.js. Dependencies are supplied by the renderer composition scope.
+import * as core from '../../../domain/index.js';
+import * as priorityAccountsApp from '../../../application/priority-accounts.js';
+
 export function createAccountsFeature(scope) {
   const {
     $,
     api,
-    core,
     els,
-    priorityAccountsApp,
     state,
     ui,
   } = scope;
