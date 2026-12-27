@@ -4,7 +4,7 @@ const { _electron: electron } = require('playwright-core');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const core = require('../../src/shared/player-core');
+const core = require('../../src/domain/index.js');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const RESULTS_DIR = path.join(PROJECT_ROOT, 'test-results');

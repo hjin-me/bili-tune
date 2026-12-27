@@ -5,7 +5,7 @@ import {
   clamp,
   extractBvid,
   normalizeTrack,
-} from '../shared/player-core.js';
+} from '../domain/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

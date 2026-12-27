@@ -5,7 +5,7 @@ import {
   normalizePriorityAccount,
   normalizeTrack,
   parseDuration,
-} from '../shared/player-core.js';
+} from '../domain/index.js';
 
 const SEARCH_ENDPOINT = 'https://api.bilibili.com/x/web-interface/search/type';
 const VIDEO_ENDPOINT = 'https://api.bilibili.com/x/web-interface/view';

@@ -1,4 +1,5 @@
-import * as core from '../shared/player-core.js';
+import * as core from '../domain/index.js';
+import * as priorityAccountsApp from '../application/priority-accounts.js';
 
 (() => {
   'use strict';
@@ -3233,17 +3234,27 @@ import * as core from '../shared/player-core.js';
   /* ----------------------------- Priority accounts -------------------------- */
 
   function priorityAccountByMid(mid) {
-    return state.library.priorityAccounts.find((account) => account.mid === mid) || null;
+    return priorityAccountsApp.findPriorityAccount(state.library.priorityAccounts, mid);
   }
 
   function priorityEnabledCount() {
-    return state.library.priorityAccounts.filter((account) => account.enabled).length;
+    return priorityAccountsApp.enabledPriorityAccountCount(state.library.priorityAccounts);
   }
 
   function enabledPriorityAccounts() {
-    return state.library.priorityAccounts
-      .filter((account) => account.enabled)
-      .slice(0, core.PRIORITY_ACCOUNT_LIMIT);
+    return priorityAccountsApp.enabledPriorityAccounts(state.library.priorityAccounts);
+  }
+
+  function priorityAccountProblemMessage(code) {
+    if (code === 'duplicate-account') return '这个账号已经在优先账号列表里了。';
+    if (code === 'configured-account-limit') {
+      return `最多配置 ${core.PRIORITY_ACCOUNT_CONFIG_LIMIT} 个优先账号，请先移除一个。`;
+    }
+    if (code === 'invalid-account') return '没有读取到有效的账号信息。';
+    if (code === 'enabled-account-limit') {
+      return `最多同时启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，请先停用其中一个。`;
+    }
+    return '操作未完成，请稍后重试。';
   }
 
   function priorityUsageFor(mid) {
@@ -3348,15 +3359,12 @@ import * as core from '../shared/player-core.js';
       if (refs.input) refs.input.focus();
       return;
     }
-    if (priorityAccountByMid(mid)) {
-      setPriorityFormMessage(refs.errorNode, '这个账号已经在优先账号列表里了。');
-      return;
-    }
-    if (state.library.priorityAccounts.length >= core.PRIORITY_ACCOUNT_CONFIG_LIMIT) {
-      setPriorityFormMessage(
-        refs.errorNode,
-        `最多配置 ${core.PRIORITY_ACCOUNT_CONFIG_LIMIT} 个优先账号，请先移除一个。`
-      );
+    const problem = priorityAccountsApp.priorityAccountAdditionProblem(
+      state.library.priorityAccounts,
+      mid
+    );
+    if (problem) {
+      setPriorityFormMessage(refs.errorNode, priorityAccountProblemMessage(problem));
       return;
     }
     ui.priorityAddBusy = true;
@@ -3367,33 +3375,22 @@ import * as core from '../shared/player-core.js';
     }
     try {
       const account = await api.resolveAccount(mid);
-      const normalized = core.normalizePriorityAccount(account);
-      if (!normalized) throw new Error('没有读取到有效的账号信息。');
-      if (priorityAccountByMid(normalized.mid)) {
-        setPriorityFormMessage(refs.errorNode, '这个账号已经在优先账号列表里了。');
+      const result = priorityAccountsApp.addPriorityAccount(
+        state.library.priorityAccounts,
+        account
+      );
+      if (!result.ok) {
+        setPriorityFormMessage(refs.errorNode, priorityAccountProblemMessage(result.code));
         return;
       }
-      if (state.library.priorityAccounts.length >= core.PRIORITY_ACCOUNT_CONFIG_LIMIT) {
-        setPriorityFormMessage(
-          refs.errorNode,
-          `最多配置 ${core.PRIORITY_ACCOUNT_CONFIG_LIMIT} 个优先账号，请先移除一个。`
-        );
-        return;
-      }
-      // Adding an account should enable it when there is room; otherwise save it
-      // disabled so the user can choose which enabled account to replace.
-      normalized.enabled = priorityEnabledCount() < core.PRIORITY_ACCOUNT_LIMIT;
-      state.library.priorityAccounts = core.normalizePriorityAccounts([
-        ...state.library.priorityAccounts,
-        normalized,
-      ]);
+      state.library.priorityAccounts = result.accounts;
       ui.priorityInputDraft = '';
       ui.priorityAddError = '';
       markPrioritySettingsChanged();
       showToast(
-        normalized.enabled
-          ? `已添加并启用优先账号：${normalized.name}`
-          : `已添加优先账号：${normalized.name}（已停用，同时最多启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个）`,
+        result.enabled
+          ? `已添加并启用优先账号：${result.account.name}`
+          : `已添加优先账号：${result.account.name}（已停用，同时最多启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个）`,
         { tone: 'success' }
       );
       if (state.view === 'accounts') {
@@ -3417,43 +3414,50 @@ import * as core from '../shared/player-core.js';
   }
 
   function movePriorityAccount(index, direction) {
-    const list = state.library.priorityAccounts;
-    const target = index + direction;
-    if (target < 0 || target >= list.length) return;
-    const [account] = list.splice(index, 1);
-    list.splice(target, 0, account);
+    const account = state.library.priorityAccounts[index];
+    if (!account) return;
+    const result = priorityAccountsApp.movePriorityAccount(
+      state.library.priorityAccounts,
+      account.mid,
+      direction
+    );
+    if (!result.ok || !result.changed) return;
+    state.library.priorityAccounts = result.accounts;
     markPrioritySettingsChanged();
     renderViewContent(els.musicView.scrollTop);
   }
 
   function togglePriorityAccount(mid) {
-    const account = priorityAccountByMid(mid);
-    if (!account) return;
-    if (!account.enabled && priorityEnabledCount() >= core.PRIORITY_ACCOUNT_LIMIT) {
-      showToast(
-        `最多同时启用 ${core.PRIORITY_ACCOUNT_LIMIT} 个优先账号，请先停用其中一个。`,
-        { tone: 'info' }
-      );
+    const result = priorityAccountsApp.togglePriorityAccount(
+      state.library.priorityAccounts,
+      mid
+    );
+    if (!result.ok) {
+      if (result.code === 'enabled-account-limit') {
+        showToast(priorityAccountProblemMessage(result.code), { tone: 'info' });
+      }
       return;
     }
-    account.enabled = !account.enabled;
+    if (!result.changed) return;
+    state.library.priorityAccounts = result.accounts;
     markPrioritySettingsChanged();
     renderViewContent(els.musicView.scrollTop);
-    showToast(`${account.enabled ? '已启用' : '已停用'}优先账号：${account.name}`, {
+    showToast(`${result.account.enabled ? '已启用' : '已停用'}优先账号：${result.account.name}`, {
       tone: 'info',
     });
   }
 
   function removePriorityAccount(mid) {
-    const account = priorityAccountByMid(mid);
-    if (!account) return;
-    state.library.priorityAccounts = state.library.priorityAccounts.filter(
-      (item) => item.mid !== mid
+    const result = priorityAccountsApp.removePriorityAccount(
+      state.library.priorityAccounts,
+      mid
     );
+    if (!result.ok) return;
+    state.library.priorityAccounts = result.accounts;
     ui.priorityAddError = '';
     markPrioritySettingsChanged();
     renderViewContent(els.musicView.scrollTop);
-    showToast(`已移除优先账号：${account.name}`, { tone: 'info' });
+    showToast(`已移除优先账号：${result.removed.name}`, { tone: 'info' });
   }
 
   function setPrioritySearchMode(mode, options = {}) {

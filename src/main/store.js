@@ -12,7 +12,7 @@ import {
   normalizePriorityStats,
   normalizePriorityAttribution,
   normalizeFavoriteCollections,
-} from '../shared/player-core.js';
+} from '../domain/index.js';
 
 const DEFAULT_LIBRARY = Object.freeze({
   queue: [],

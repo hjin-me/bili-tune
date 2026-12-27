@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import * as core from '../src/shared/player-core.js';
+import * as core from '../src/domain/index.js';
 
 test('parseDuration handles m:ss, h:mm:ss, long durations and invalid input', () => {
   assert.equal(core.parseDuration('4:30'), 270);
