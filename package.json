@@ -15,9 +15,10 @@
     "start:no-sandbox": "BILITUNE_NO_SANDBOX=1 node scripts/start.js",
     "dev": "node scripts/start.js",
     "test": "node --test tests/*.test.js",
-    "test:live": "node tests/live-core-e2e.cjs && node tests/live-autonext.cjs && node tests/live-priority.cjs && node tests/live-playlist.cjs",
+    "test:live": "node tests/live-core-e2e.cjs && node tests/live-autonext.cjs && node tests/live-playback-fixes.cjs && node tests/live-priority.cjs && node tests/live-playlist.cjs",
     "test:live:core": "node tests/live-core-e2e.cjs",
     "test:live:autonext": "node tests/live-autonext.cjs",
+    "test:live:playback-fixes": "node tests/live-playback-fixes.cjs",
     "test:live:priority": "node tests/live-priority.cjs",
     "test:live:playlist": "node tests/live-playlist.cjs",
     "package": "node scripts/package.js"

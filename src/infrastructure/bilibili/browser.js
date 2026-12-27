@@ -110,7 +110,8 @@ function isHttpUrl(value) {
   }
 }
 
-function nudgeScript(volume, muted) {
+function nudgeScript(volume, muted, options = {}) {
+  const resetToStart = Boolean(options && options.resetToStart);
   return `(async () => {
     const visible = (el) => {
       if (!el) return false;
@@ -135,9 +136,15 @@ function nudgeScript(volume, muted) {
     if (!v) return { found: false, closedPrompt };
     v.volume = ${JSON.stringify(clamp(Number(volume), 0, 1))};
     v.muted = ${muted ? 'true' : 'false'};
+    if (${resetToStart}) {
+      try { if (v.currentTime > 0.05) v.currentTime = 0; } catch (error) {}
+    }
     let playError = null;
     if (v.paused && !v.ended) {
       try { await v.play(); } catch (error) { playError = (error.name || 'Error') + ': ' + (error.message || ''); }
+    }
+    if (${resetToStart}) {
+      try { if (v.currentTime > 0.05) v.currentTime = 0; } catch (error) {}
     }
     const promptAfter = document.querySelector('.bili-mini-mask');
     const closeAfter = promptAfter ? promptAfter.querySelector('.bili-mini-close-icon') : null;
@@ -190,6 +197,9 @@ class BrowserController {
     this.destroyed = false;
     this.autoNextPending = false;
     this.autoNextPendingAt = 0;
+    this.freshStartPending = false;
+    this.freshStartAt = 0;
+    this.freshStartGuardUntil = 0;
     this.expectPlaying = false;
     this.resumeGuardUntil = 0;
     this.userPaused = false;
@@ -263,6 +273,10 @@ class BrowserController {
     });
 
     wc.on('will-navigate', (event, url) => {
+      if (this._shouldBlockAutoNavigation(url)) {
+        event.preventDefault();
+        return;
+      }
       if (isBilibiliUrl(url)) return;
       event.preventDefault();
       if (isHttpUrl(url)) shell.openExternal(url).catch(() => {});
@@ -542,6 +556,12 @@ class BrowserController {
     this.autoNextPendingAt = Date.now();
   }
 
+  _shouldBlockAutoNavigation(url) {
+    if (!this.autoNextPending || this.loadingBvid || !this.currentTrack) return false;
+    const bvid = extractBvid(url);
+    return Boolean(bvid && bvid !== this.currentTrack.bvid);
+  }
+
   _resetPromptRetries() {
     this.promptNudgeCount = 0;
     this.promptNudgeWindowStart = 0;
@@ -620,6 +640,9 @@ class BrowserController {
     const token = ++this.playToken;
     this.adopting = true;
     this.loadingBvid = bvid;
+    this.freshStartPending = true;
+    this.freshStartAt = 0;
+    this.freshStartGuardUntil = 0;
     this.expectPlaying = false;
     this.resumeGuardUntil = 0;
     this.userPaused = false;
@@ -753,6 +776,9 @@ class BrowserController {
     const token = ++this.playToken;
     this.adopting = false;
     this.autoNextPending = false;
+    this.freshStartPending = true;
+    this.freshStartAt = 0;
+    this.freshStartGuardUntil = 0;
     this.expectPlaying = false;
     this.resumeGuardUntil = 0;
     this.userPaused = false;
@@ -819,7 +845,12 @@ class BrowserController {
       if (!this.currentTrack || this.currentTrack.bvid !== track.bvid) return;
       try {
         last = await withTimeout(
-          this.wc.executeJavaScript(nudgeScript(this.audio.volume, this.audio.muted), true),
+          this.wc.executeJavaScript(
+            nudgeScript(this.audio.volume, this.audio.muted, {
+              resetToStart: this.freshStartPending,
+            }),
+            true
+          ),
           5000,
           'NUDGE_TIMEOUT'
         );
@@ -918,6 +949,11 @@ class BrowserController {
     };
     this.audio.volume = this.playerState.volume;
     this.audio.muted = this.playerState.muted;
+    if (this.freshStartPending) {
+      this.freshStartPending = false;
+      this.freshStartAt = Date.now();
+      this.freshStartGuardUntil = this.freshStartAt + 5000;
+    }
     this._emitPlayerState(true);
   }
 
@@ -1010,6 +1046,10 @@ class BrowserController {
     if (!this.currentTrack || !this.playerState.attached) {
       throw new Error('当前没有可控制的视频。');
     }
+    // A deliberate user seek takes ownership of the position; the fresh-start
+    // guard must not pull this seek back to zero.
+    this.freshStartPending = false;
+    this.freshStartGuardUntil = 0;
     const token = this.playToken;
     const wasPlaying =
       !this.playerState.paused &&
@@ -1177,6 +1217,32 @@ class BrowserController {
           this._emitPlayerState(true);
         }
         return;
+      }
+      if (
+        this.freshStartGuardUntil &&
+        Date.now() < this.freshStartGuardUntil &&
+        !this.visible &&
+        !probe.ended
+      ) {
+        const elapsed = Math.max(0, (Date.now() - this.freshStartAt) / 1000);
+        if (Number(probe.currentTime) > elapsed + 3) {
+          // Bilibili may restore account/local playback history a little later
+          // than our initial reset. Pull such a jump back to zero while the
+          // fresh-start guard is active; a user seek clears this guard in seek().
+          try {
+            const resetProbe = await withTimeout(
+              this.wc.executeJavaScript(
+                nudgeScript(this.audio.volume, this.audio.muted, { resetToStart: true }),
+                true
+              ),
+              5000,
+              'RESET_TIMEOUT'
+            );
+            if (token !== this.playToken || this.destroyed) return;
+            if (resetProbe && resetProbe.found) probe = resetProbe;
+            debugLog('reset stale resume position', JSON.stringify({ elapsed }));
+          } catch {}
+        }
       }
       if (probe.paused && !probe.ended) {
         debugLog(
