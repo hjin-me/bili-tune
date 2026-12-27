@@ -5,7 +5,7 @@ import {
   clamp,
   extractBvid,
   normalizeTrack,
-} from '../domain/index.js';
+} from '../../domain/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -202,7 +202,7 @@ class BrowserController {
     this.view = new WebContentsView({
       webPreferences: {
         partition: options.partition,
-        preload: path.join(__dirname, '..', 'preload', 'browser-preload.cjs'),
+        preload: path.join(__dirname, '..', 'electron', 'preload', 'browser-preload.cjs'),
         backgroundThrottling: false,
         autoplayPolicy: 'no-user-gesture-required',
         contextIsolation: true,

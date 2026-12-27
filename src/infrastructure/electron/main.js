@@ -11,15 +11,15 @@ import {
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BiliApi } from './bili-api.js';
-import { BrowserController } from './browser.js';
-import { JsonStore, sanitizeLibrary } from './store.js';
+import { BiliApi } from '../bilibili/api.js';
+import { BrowserController } from '../bilibili/browser.js';
+import { JsonStore, sanitizeLibrary } from '../persistence/library-store.js';
 import {
   PLAYLIST_MAX_FILE_BYTES,
   createPlaylistDocument,
   parsePlaylistDocument,
   cleanString,
-} from '../domain/index.js';
+} from '../../domain/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -340,7 +340,7 @@ function createWindow() {
     backgroundColor: '#0d0d12',
     title: 'BiliTune',
     webPreferences: {
-      preload: path.join(__dirname, '..', 'preload', 'main-preload.cjs'),
+      preload: path.join(__dirname, 'preload', 'main-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -419,7 +419,9 @@ if (!gotSingleInstanceLock) {
     createPlayerServices(win);
     registerIpc();
     try {
-      await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+      await win.loadFile(
+        path.join(__dirname, '..', '..', 'presentation', 'renderer', 'index.html')
+      );
     } catch (error) {
       console.error('[bili-tune] Failed to load renderer:', error);
     }

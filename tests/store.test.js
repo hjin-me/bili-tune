@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sanitizeLibrary, JsonStore, emptyLibrary } from '../src/main/store.js';
+import { sanitizeLibrary, JsonStore, emptyLibrary } from '../src/infrastructure/persistence/library-store.js';
 
 function bvid(index) {
   return 'BV' + index.toString(36).toUpperCase().padStart(10, '0');

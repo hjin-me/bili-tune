@@ -13,7 +13,7 @@ import {
   normalizeSpaceSearchPayload,
   mapSpaceOrder,
   matchesSpaceDuration,
-} from '../src/main/bili-api.js';
+} from '../src/infrastructure/bilibili/api.js';
 
 function jsonResponse(payload, status = 200) {
   return {

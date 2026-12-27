@@ -1,5 +1,5 @@
-import * as core from '../domain/index.js';
-import * as priorityAccountsApp from '../application/priority-accounts.js';
+import * as core from '../../domain/index.js';
+import * as priorityAccountsApp from '../../application/priority-accounts.js';
 
 (() => {
   'use strict';

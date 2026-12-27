@@ -12,7 +12,7 @@ import {
   normalizePriorityStats,
   normalizePriorityAttribution,
   normalizeFavoriteCollections,
-} from '../domain/index.js';
+} from '../../domain/index.js';
 
 const DEFAULT_LIBRARY = Object.freeze({
   queue: [],
