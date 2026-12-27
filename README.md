@@ -171,7 +171,7 @@ renderer (沙箱化)                  main process                         Bilib
 - `src/presentation/renderer/app.js` 现在是应用壳和组合根：初始化状态、绑定全局事件、组合各 feature；视图与功能在 `features/` 下（`library-views`、`accounts`、`search`、`favorites`、`playback`）。
 - 渲染层负责把“优先账号结果”与“全站结果”合并：优先结果按综合权重或所选排序取前 5 条置顶、按 BV 号去重，全站结果按 4:3:3 权重排序后追加在后；同时记录检索命中、播放归属与未使用提示。只有账号搜索被明确限制或失败时才显示提示并降级。
 
-更完整的 DDD 学习记录、上下文边界和分层说明见 [docs/architecture/ddd.md](docs/architecture/ddd.md)。项目全部 `.js` 使用原生 ESM；两个 sandboxed preload 保留为 `.cjs`。
+更完整的 DDD 学习记录、上下文边界和分层说明见 [docs/architecture/ddd.md](docs/architecture/ddd.md)；新需求如何判断该改哪层、怎么写测试和验收见 [docs/architecture/development-guide.md](docs/architecture/development-guide.md)。项目全部 `.js` 使用原生 ESM；两个 sandboxed preload 保留为 `.cjs`。
 
 ### 目录
 
@@ -200,6 +200,7 @@ bili-tune/
 │   └── make-icon.py         # 生成 PNG/ICNS 图标
 ├── assets/                  # icon.png / icon.icns
 ├── tests/                   # 单元测试 + 真实联网 E2E
+├── docs/architecture/       # DDD 说明与新需求开发规范
 ├── docs/screenshots/
 └── dist/                    # 本地构建产物（.gitignore 忽略，不提交）
 ```

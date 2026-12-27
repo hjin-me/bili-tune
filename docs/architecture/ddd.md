@@ -2,6 +2,8 @@
 
 更新：2026-12-27
 
+执行细则（新需求怎么判断归属、按什么顺序改、怎么测试和验收）见 [BiliTune 新需求开发规范](development-guide.md)。
+
 ## 1. 学习依据
 
 - Eric Evans, [DDD Reference](https://www.domainlanguage.com/ddd/reference/) —— 领域驱动设计的模式速查，原始定义来自《Domain-Driven Design》。
